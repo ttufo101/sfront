@@ -92,7 +92,7 @@ export function DeployDialog({ open, app, versionLabel, onClose, onSubmitted }: 
           <DialogHeader>
             <DialogTitle>部署 {versionLabel} · {app.display_name}</DialogTitle>
             <DialogDescription>
-              按服务类型过滤（{SERVICE_TYPE_LABEL[app.service_type]}），已软删/已下架节点不出现。
+              按服务类型过滤（{SERVICE_TYPE_LABEL[app.service_type]}），已删除节点不出现。
               统一模板原文写入目标机，节点身份由应用自读本机文件、发布中心不合成；停服重启会断开现有连接。
             </DialogDescription>
           </DialogHeader>

@@ -27,10 +27,9 @@ import { publishAppVersion } from '@/features/releases/api/releases'
 import { XrpcError } from '@/lib/xrpc/types'
 import { formatBytes } from '@/lib/format'
 
-// 平台 -> 支持的安装包扩展名列表（macOS 同时支持 dmg/pkg）
+// 平台 -> 支持的安装包扩展名列表（与后端白名单一致；iOS/IPA 已下线）
 const PLATFORM_PACKAGE: Record<string, string[]> = {
   android: ['apk'],
-  ios: ['ipa'],
   windows: ['exe'],
   mac: ['dmg', 'pkg'],
 }
@@ -238,7 +237,6 @@ export function ReleaseUploadPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="android">Android（apk）</SelectItem>
-                <SelectItem value="ios">iOS（ipa）</SelectItem>
                 <SelectItem value="windows">Windows（exe）</SelectItem>
                 <SelectItem value="mac">macOS（dmg/pkg）</SelectItem>
               </SelectContent>
@@ -273,7 +271,14 @@ export function ReleaseUploadPage() {
                 <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />
               </div>
             )}
-            {uploaded && <div className="text-xs text-success">上传完成</div>}
+            {uploaded && (
+              <div className="space-y-0.5 text-xs text-success">
+                <div>上传完成</div>
+                {uploadResult?.request_id && (
+                  <div className="break-all text-muted-foreground">request_id：{uploadResult.request_id}</div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-4">

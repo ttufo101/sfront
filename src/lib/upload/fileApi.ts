@@ -1,6 +1,8 @@
-// 文件服务客户端（独立 REST，不复用 xrpc transport）：上传客户端安装包到 /api/v1/app-releases。
-// 与 Admin 网关不同：这里是 multipart/form-data + 独立错误体 {code,message,request_id}。
-// 鉴权按用户决策复用管理员 JWT（Bearer 转发）；开发环境走相对路径由 Vite 反代规避 CORS。
+// 文件服务客户端（独立 REST，不复用 xrpc transport）：只负责「上传」。
+// 文件服务已完成 OSS 改造，HTTP 下载接口全部下线；下载地址由后端签发短期 URL
+// （反馈附件 attachment.url / 安装包 release.update_url / 日志 log_url），前端不拼地址、不持有服务令牌。
+// 这里是 multipart/form-data + 独立错误体 {code,message,request_id}；鉴权复用管理员 JWT（Bearer 转发）。
+// 开发环境走相对路径由 Vite 反代规避 CORS。
 
 import { config } from '@/config'
 import {
@@ -10,7 +12,11 @@ import {
 } from '@/lib/auth/session'
 import { computeSha256 } from './sha256'
 
-/** 上传成功后的返回结构（对齐 api.md §4） */
+/**
+ * 上传成功后的返回结构。文件服务对 app-releases 会附带一个 OSS 公开地址 url，
+ * 但那是**上传响应**而非发布结果；前端只取元数据提交给 Admin.PublishAppVersion，
+ * 展示与下发一律以发布返回的 release.update_url 为准。
+ */
 export interface AppReleaseUploadResult {
   file_id: string
   file_kind: string
@@ -75,58 +81,7 @@ function resolveFileUrl(path: string): string {
   return config.fileApiBase ? config.fileApiBase + path : path
 }
 
-/** 安装包公开下载链接（api.md §5：GET /api/v1/app-releases/{file_id} 为公开接口）。 */
-export function getAppReleaseDownloadUrl(fileId: string): string {
-  return resolveFileUrl(`/api/v1/app-releases/${fileId}`)
-}
-
-/**
- * 诊断日志下载链接：C 端日志走 /api/v1/log-files/{file_id}，**私有接口，需带 access token**。
- * 注意：不能用 window.open 直接打开（新标签页不会携带 JWT），必须由前端 fetch 附带
- * Authorization 头后再以 blob 触发本地下载。沿用 fileApiBase，生产即 https://106.52.77.108。
- */
-export function getDiagnosticLogDownloadUrl(fileId: string): string {
-  return resolveFileUrl(`/api/v1/log-files/${fileId}`)
-}
-
-/**
- * 反馈图片显示地址：相对 /api/v1/feedback-files/{file_id}。
- * 生产 fileApiBase 置空 → 该地址与 admin 页面同源（openresty 同时托管前端与 /api/v1 反代），
- * 不跨域、不触发混合内容拦截。
- *
- * 注意：线上 fileupload 的 feedback-files GET **仍要求管理员 Bearer token**（无 token 返回 401），
- * 因此浏览器 <img src=url> 无法直接加载（不带 Authorization）。必须由前端 fetch 带 token 取 blob 后渲染。
- * 即便后端未来把 GET 改为公开，带 token 取图也是无害且更稳妥的写法。
- */
-export function getFeedbackImageUrl(fileId: string): string {
-  return resolveFileUrl(`/api/v1/feedback-files/${fileId}`)
-}
-
-/**
- * 带管理员 Bearer token 取反馈图片二进制，返回 blob objectURL 供 <img> 渲染。
- * 调用方负责在不再需要时 revokeObjectURL 释放。
- */
-export async function fetchFeedbackImageBlob(fileId: string): Promise<string> {
-  const url = getFeedbackImageUrl(fileId)
-  const token = await getValidAccessToken()
-  const headers: Record<string, string> = {}
-  if (token) headers.Authorization = `Bearer ${token}`
-  // 反馈图片为跨 owner 资源：带管理员 Bearer 的同时携带服务令牌，fileupload 据此跳过
-  // owner 校验（仅反馈图片 handler 开启该旁路，日志/安装包仍保持 owner 隔离）。
-  if (config.fileServiceToken) headers['X-Service-Token'] = config.fileServiceToken
-  const res = await fetch(url, { headers })
-  if (!res.ok) {
-    throw new FileUploadError(`HTTP_${res.status}`, `图片加载失败（HTTP ${res.status}）`, undefined, {
-      status: res.status,
-      url,
-      tokenUserId: token ? getAccessTokenUserId(token) : null,
-    })
-  }
-  const blob = await res.blob()
-  return URL.createObjectURL(blob)
-}
-
-/** 发布中心制品/统一配置模板上传（/api/v1/deployer-artifacts，独立前缀 + 服务令牌鉴权下载）。 */
+/** 发布中心制品/统一配置模板上传（/api/v1/deployer-artifacts，独立前缀；下载由 Deployer 后端签发短期 URL）。 */
 export interface DeployerArtifactUploadResult {
   file_id: string
   file_kind: string
@@ -165,8 +120,8 @@ export function deployerArtifactAccept(kind: DeployerArtifactKind): string {
 
 /**
  * 上传可执行程序或统一配置模板到文件服务。
- * 与客户端安装包不同：不传 platform / package_type，对象落在 deployer-artifacts/ 前缀，
- * 匿名下载被拒，只有携带 X-Service-Token 的 deployer 能取回。
+ * 与客户端安装包不同：不传 platform / package_type，对象落在 deployer-artifacts/ 前缀；
+ * 上传响应只含元数据，浏览器不保存、不展示任何部署制品访问地址。
  */
 export async function uploadDeployerArtifact(
   file: File,
@@ -284,7 +239,7 @@ export async function validateDeployerSecretFile(
 
 /**
  * 上传应用级证书 / 私钥到独立的 deployer-secrets/ 前缀。
- * 上传走管理员 JWT；下载只接受 deployer 的 X-Service-Token，页面永不读取私钥内容。
+ * 上传走管理员 JWT；短期 URL 只由 Deployer 后端获取，页面永不读取私钥内容、不展示密钥 URL。
  */
 export async function uploadDeployerSecret(
   file: File,

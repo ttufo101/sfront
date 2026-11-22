@@ -75,7 +75,7 @@ export function listAppDeployments(appId: string): Promise<ListAppDeploymentsRes
   return callDeployer('ListAppDeployments', { app_id: appId } satisfies ListAppDeploymentsRequest)
 }
 
-/** 按 service_type 过滤、排除已软删/已下架节点。identity_ready 为兼容字段，前端不再消费。 */
+/** 按 service_type 过滤、排除已软删节点。identity_ready 为兼容字段，前端不再消费。 */
 export function listDeployableNodes(
   params: ListDeployableNodesRequest,
 ): Promise<ListDeployableNodesResponse> {

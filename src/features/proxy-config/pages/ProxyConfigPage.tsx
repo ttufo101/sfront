@@ -145,11 +145,14 @@ export function ProxyConfigPage() {
       <p className="mt-2 text-xs text-muted-foreground">
         说明：此处是客户端订阅的<strong>基础模板</strong>，不是完整 proxy.yaml。
         <code className="mx-1 rounded bg-muted px-1">proxies: []</code>
-        必须留空、<code className="mx-1 rounded bg-muted px-1">proxy-groups</code>
-        保留 select / url-test / fallback 三类策略组骨架（当前显示名为「自动选择」「故障转移」，名称可直接改）；
-        系统每次响应 GetLinks 时按「落地出口」页里已上架的声明注入节点与引用，
-        并替换 <code className="rounded bg-muted px-1">ANYTLS_PASSWORD</code> 与{' '}
-        <code className="rounded bg-muted px-1">RELAY_HOST</code>。不需要在此手写 AnyTLS 节点，也不需要写真实密码。
+        必须留空；<code className="mx-1 rounded bg-muted px-1">proxy-groups</code>
+        恰好三个，组名固定为 <code className="mx-1 rounded bg-muted px-1">proxy</code>（select）、
+        <code className="mx-1 rounded bg-muted px-1">auto_select</code>（url-test）、
+        <code className="mx-1 rounded bg-muted px-1">failover</code>（fallback），
+        <code className="mx-1 rounded bg-muted px-1">proxy</code> 只引用后两者，分流规则目标也必须用稳定 ID。
+        这些名字是<strong>订阅协议 ID，不是界面文案</strong>：中文「自动选择 / 故障转移」由客户端按语言映射显示，不能写进 YAML。
+        系统每次响应 GetLinks 时按「落地出口」页已上架的声明注入节点与引用，并替换渲染器生成的凭据/中转地址占位符；
+        不需要在此手写 AnyTLS 节点，也不需要写真实密码。
       </p>
     </div>
   )

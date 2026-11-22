@@ -2,6 +2,8 @@
 
 > 本文记录当前（2026-10-26 视角）已知的运行环境、服务/端口、账号鉴权、服务间调用拓扑与关键业务链路。
 > 属于内部运维参考，**含密钥等敏感信息，勿提交到公开仓库**。带「⚠️待核对」的条目为尚未与后端最终对齐、或线上行为存疑的项。
+>
+> **2026-11-20 更新**：文件服务已由 MinIO 切换为 OSS（公开桶 `silentapp` / `https://oss.silentapp.store`，私有桶 `deploye`），fileupload 只保留 5 个 POST 上传接口，**所有 HTTP GET 下载路由已删除**；下载地址由后端经 `GetFileAccessUrl` / `BatchGetFileAccessUrls` 签发短期 URL 返回。本文 §2/§4/§6.1–§6.4/§8.2 中关于 MinIO 匿名读、`X-Service-Token` 跨 owner 取图的描述均为**历史排障记录**；当前实现见 `release-center.md` §15。
 
 ---
 
@@ -10,7 +12,7 @@
 | 别名 | 公网 IP | 角色 |
 |---|---|---|
 | `develop-hy` (47.120.10.73) | 47.120.10.73 | 网关 + 各内部微服务 + MySQL |
-| `develop-tg` (106.52.77.108) | 106.52.77.108 | 文件服务（openresty 前置）+ MinIO；同时托管管理后台静态站 |
+| `develop-tg` (106.52.77.108) | 106.52.77.108 | 文件服务（openresty 前置）+ OSS 对象存储；同时托管管理后台静态站 |
 
 SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 服务启停：`/opt/<svc>/setup.sh start`；`login`/`gateway` 已注册 systemd（`systemctl restart starland-login starland-gateway`），`admin` 未注册 systemd 单元、用 `setup.sh`。
@@ -38,14 +40,14 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 | openresty | **80 / 443** | 前端静态站 + API 前置反代（见 §4 拓扑）。`location ^~ /internal/ { return 404 }` —— **内部接口禁止经公网入口** |
 | fileupload（公网 listener） | **8080** | 文件服务主监听，处理 `/api/v1/*` 上传/下载。`RequirePermission` 当前为**标记不拦截**（仅记权限声明，不真正拒绝） |
 | fileupload（内部 listener） | **8081**（loopback-only，`INTERNAL_HTTP_ADDR` 强制回环地址） | 处理 `/internal/*`（无鉴权、`ownerRestricted=false`）；**仅本机可访问**，openresty 已对 `/internal` 返回 404，公网/跨机不可达 |
-| MinIO | 9000 | bucket=`fileupload`；`app-releases/*` 前缀匿名可读，`logs/`、`feedback-files/` 前缀私有 |
+| OSS（对象存储） | — | 公开桶 `silentapp`（安装包，`https://oss.silentapp.store`）/ 私有桶 `deploye`（cn-heyuan，短期预签名）；MinIO :9000 进程仍在但已无调用方，属遗留清理 |
 
 > openresty 的 web root 是 **`/opt/starland-admin-web`**（不是 nginx 默认 html 目录）。
-> ⚠️ 源码位置：`/root/fileupload`（deploy-tg）。配置：`/root/fileupload/config/fileupload.env`（MinIO 凭据 `MINIO_SECRET_KEY`、bucket `fileupload`）。
+> ⚠️ 源码位置：`/root/sproj/starland/apps/fileupload`（develop-hy）。配置：`/opt/fileupload/config/fileupload.env`（OSS 凭据与桶）。
 
 ### develop-hy (47.120.10.73) 微服务补充
 - **admin 是 gRPC 服务**（协议 `grpc`，监听 `127.0.0.1:8050`），**不暴露 HTTP**；管理后台前端所有 admin 调用经网关 `:12001` 把 HTTP/xrpc 转 gRPC。
-- 反馈详情（`GetFeedbackDetail`）返回的 `FeedbackAttachment.url` 由 admin 拼装：`feedback_files.public_base_url + /api/v1/feedback-files/{file_id}`（部署值 `http://106.52.77.108`）。
+- 反馈详情（`GetFeedbackDetail`）返回的 `FeedbackAttachment.url` 与 `AdminFeedbackTicket.log_url` 都由 admin 经 `BatchGetFileAccessUrls` 签发，是私有桶的**短期预签名 URL**；列表接口不签发。诊断日志 `log_url` 已于 11-20 补齐（见 `release-center.md` §15.6）。
 - ⚠️ 源码位置：`/root/sproj/starland/apps/admin`（deploy-hy）。
 
 ---
@@ -55,7 +57,7 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 - 技术栈：React 18 + TypeScript + Vite + shadcn/ui + Tailwind。
 - 部署目标：`develop-tg:/opt/starland-admin-web`（构建产物 `dist/` → scp → `openresty -s reload`）。
 - 后端调用统一走**网关** `/startlandapi`（生产：页面同源，由 openresty 反代到 47.120.10.73:12001）。
-- 文件请求走 `/api/v1`，生产下 `VITE_FILE_API_BASE` 置空 → 相对路径，跟随页面 origin（规避跨域/混合内容）。
+- 文件上传走 `/api/v1`（`app-releases` / `deployer-artifacts` / `deployer-secrets` / `log-files` / `feedback-files` 的 POST），生产下 `VITE_FILE_API_BASE` 置空 → 相对路径跟随页面 origin；**下载一律用后端下发的短期 URL**，前端不拼地址、不持有 `X-Service-Token`。
 - 网关信封：`{com:{jwt_token}, req:{module, method, params}}`，module 固定 `starland.admin.com`，响应 `{code,msg,data}`；int64/uint64 以十进制字符串传输。
 
 ---
@@ -71,14 +73,11 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 │  openresty :80/:443                                         │
 │    /                       → /opt/starland-admin-web (前端静态)
 │    /startlandapi           → 反代 → 网关 47.120.10.73:12001
-│    /api/v1/app-releases (GET 下载)  → MinIO :9000 (匿名)
-│    /api/v1/app-releases (POST 上传) → fileupload :8080
-│    /api/v1/log-files (*)            → fileupload :8080
-│    /api/v1/feedback-files (*)       → fileupload :8080 (ownerRestricted)
+│    /api/v1/*       (POST 上传)      → fileupload :8080
+│    /api/           (其余)            → allow 127.0.0.1; deny all
 │    /internal/*                       → return 404 (公网禁入)
-│  fileupload :8080   (公网 listener；RequirePermission 仅标记)
-│  fileupload :8081   (内部 listener, loopback-only, 无鉴权)
-│  MinIO :9000        (bucket=fileupload；app-releases/* 匿名, logs/·feedback-files/ 私有)
+│  fileupload :8080   (只处理上传；下载由后端签发 OSS 短期 URL)
+│  OSS 公开桶 silentapp / 私有桶 deploye（浏览器按短期 URL 直连）
 └───────────────────────────┬──────────────────────────────┘
                             │  /startlandapi  (HTTP→gRPC, 边缘 JWT 校验)
                             ▼
@@ -97,7 +96,7 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 - **admin 是 gRPC 服务，不直接暴露公网**；唯一入口是 develop-hy 网关把 HTTP/xrpc 转 gRPC 到 `:8050`。
 - 前端静态站、文件上传/下载、日志下载的"前门"都在 develop-tg 的 openresty，由它分流到 MinIO / fileupload 公网 listener / 远端网关。
 - fileupload 有**两个 listener**：公网 `:8080`（带鉴权、ownerRestricted）与内部 `:8081`（loopback-only、无鉴权、`ownerRestricted=false`）。openresty 对 `/internal` 直接 `return 404`，所以**内部取图接口只能本机访问，公网与跨机（admin 在 develop-hy）均不可达**。
-- 诊断日志走 `log-files`（fileupload 私有），安装包下载走 `app-releases`（MinIO 匿名读），反馈图片走 `feedback-files`（fileupload 私有，**ownerRestricted**）——三者不同存储前缀、不同鉴权要求。
+- 上传仍按 `log-files` / `app-releases` / `feedback-files` / `deployer-artifacts` / `deployer-secrets` 五个前缀分流；下载不再经 fileupload，统一由后端签发 OSS 短期/公开 URL 后由浏览器直连 OSS（以上为 2026-11-20 口径，下方 §6.4 为旧 MinIO 时代的排障记录）。
 
 ---
 
@@ -125,11 +124,11 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 ### 6.1 版本发布（两段独立）
 1. **上传安装包**：浏览器 → openresty `/api/v1` → fileupload `POST /api/v1/app-releases`（带**用户** token）。返回 `file_id/file_kind/filename/size/sha256/created_at/request_id`（**不含** platform/package_type）。前端用表单所选 platform/packageType 转发给 admin。
 2. **发布登记**：浏览器 → openresty `/startlandapi` → 网关（边缘 JWT 校验）→ admin `PublishAppVersion`。
-3. **下载安装包**：`GET /api/v1/app-releases/{file_id}` 为公开接口，openresty 直连 MinIO（匿名读）。
+3. **下载安装包**：`PublishAppVersion` 返回的 `release.update_url`（`https://oss.silentapp.store/...`）才是展示与下发依据；文件服务的 HTTP 下载接口已删除。上传响应里的 `size` 映射为 `size_bytes` 提交给 Admin。
 
 ### 6.2 诊断日志
-- 上报：`POST /api/v1/log-files`（C 端，fileupload 私有，需 token）。
-- 下载：管理后台 `GET /api/v1/log-files/{file_id}`（fileupload 私有，需 token）。前端以 `fetch + Authorization + blob` 本地下载（不能用 `window.open`，新标签页不带 JWT）。
+- 上报：`POST /api/v1/log-files`（C 端，需 token）。
+- 下载：`GET /api/v1/log-files/{file_id}` 已删除；由 `GetFeedbackDetail` 一并签发 `log_url` 短期 URL（11-20 后端已补），管理后台用该直链下载。工单无日志或签发失败时字段省略，按钮置灰，绝不指向旧接口。
 
 ### 6.3 管理后台读/写（admin）
 - 所有管理操作经网关 `/startlandapi` → admin :8050，module `starland.admin.com`。
@@ -192,15 +191,15 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 - 远端服务进程尽量以**非 root** 专用账号运行（如 fileupload 由 `fileupload` 用户经 systemd 启动）；仅 SSH 登录与源码/部署目录操作用 `root`。
 
 ### 8.2 部署依赖矩阵
-- **openresty (develop-tg)**：反代 fileupload `:8080`、远端网关 `47.120.10.73:12001`、MinIO `:9000`（匿名读 `app-releases/`）；托管前端静态站 `/opt/starland-admin-web`；对 `/internal/` 强制 `return 404`。
-- **fileupload (develop-tg)**：依赖 MinIO（127.0.0.1:9000，bucket `fileupload`，凭据在 `/opt/fileupload/config/fileupload.env`）、`JWT_SECRET=starlandttfuo101`；`SERVICE_TOKEN` 用于反馈图跨 owner 旁路（仅 feedback handler）；双 listener `:8080` 公网 / `:8081` loopback。
+- **openresty (develop-tg)**：反代 fileupload `:8080`（仅 POST 上传精确 location）、远端网关 `47.120.10.73:12001`；托管前端静态站 `/opt/starland-admin-web`；对 `/internal/` 强制 `return 404`；下载不再经 openresty 反代。
+- **fileupload (develop-tg)**：依赖 OSS（凭据在 `/opt/fileupload/config/fileupload.env`）、`JWT_SECRET`；只保留 5 个 POST 上传路由，下载由 `GetFileAccessUrl` gRPC 签发短期 URL。
 - **网关 gateway (develop-hy)**：依赖 login `:8010`（JWT 校验）、admin `:8050`（gRPC）、MySQL `starlandbd:3136`；边缘 JWT 密钥 `starlandttfuo101`。
 - **admin (develop-hy, gRPC :8050)**：依赖 MySQL、网关转发；回查 fileupload（默认 127.0.0.1:8061，未配 `file_service` 段时可能 403，见 §7）；启动要求 `app_release.public_base_url` 为 HTTPS origin。
 - **login (develop-hy)**：依赖 MySQL，签发 JWT（默认 1h）。
-- **前端 (E:\sfront)**：依赖网关 `/startlandapi`（admin 调用）、fileupload `/api/v1`（文件/反馈图，生产相对路径）、`VITE_FILE_SERVICE_TOKEN`（须与 fileupload `SERVICE_TOKEN` 一致）。
+- **前端 (E:\sfront)**：依赖网关 `/startlandapi`（admin 调用）、fileupload `/api/v1`（仅上传，生产相对路径）；下载地址来自后端响应字段，`VITE_FILE_SERVICE_TOKEN` 已移除，前端不再持有服务令牌。
 
 ### 8.3 关键配置 / 凭据落点
-- fileupload 运行配置：`/opt/fileupload/config/fileupload.env`（MinIO 凭据、SERVICE_TOKEN；改前已备份 `.bak`）。
+- fileupload 运行配置：`/opt/fileupload/config/fileupload.env`（OSS 凭据与桶、服务令牌；改前已备份 `.bak`）。
 - 源码：fileupload `/root/fileupload`（非 git 库，改前 4 文件 `.bak`）；admin `/root/sproj/starland/apps/admin`。
 - 前端环境：`E:\sfront\.env`（`VITE_*` 变量，已 git 忽略）。
 

@@ -1,8 +1,11 @@
 // 服务器台账 tab（统一「节点管理」/nodes?tab=assets 下）：中转/落地机器主数据 + 带外公钥纳管 + 白名单批量 SSH 操作。
-// 上下架由「中转接入」与「落地出口」tab 负责，这里只展示 listing_status；台账零凭据：不录入密码、不上传私钥。
-// deployer 用带外预置的公钥连接，主机指纹人工确认后固定；下架机器不再作为批量操作目标。
-// 删除是下架之后的第二步：仅落地 listing_status=delisted / 中转 scheduling_status=isolated 可删，
-// 由 admin.DeleteNodeAsset 单事务软删台账 + 硬删出口/接入/固定分配，弹窗二次确认且不可恢复。
+// 上下架不在此页：落地出口按端口在「落地出口」tab 操作，中转下架在「中转接入」tab 改 scheduling_status。
+// 台账零凭据：不录入密码、不上传私钥；deployer 用带外预置的公钥连接，主机指纹人工确认后固定。
+// 删除闸门与 admin.DeleteNodeAsset 同源：落地机名下 t_proxy_outlet 声明行数=0、中转 scheduling_status=isolated，
+// 且该中转机不能有任何固定分配用户（严格固定 + 允许回退的松散固定，一律先迁移）。
+// 注意「出口下架」只改 listing_status、声明行仍在，不等于可以删台账；删干净须走出口页草稿删行 → 预览 → 发布。
+// 删除是软删：t_node_asset 标记 deleted_at 供历史页留档，活跃依赖（接入/固定分配）事务内硬删，出口表不动。
+// 依赖数据任一拉取失败时 gateReady=false，所有删除按钮统一收紧置灰，避免误判为「无出口」。
 // 本期不采集资源指标，CPU/内存等监控数据后续从外部系统读取。
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -19,6 +22,7 @@ import {
 import { copyText } from '../lib/clipboard'
 import { listDataPlaneNodes } from '@/features/data-plane-nodes/api/nodes'
 import { deleteNodeAsset } from '@/features/nodes/api/servers'
+import { listProxyOutlets } from '@/features/nodes/api/outlets'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -44,10 +48,9 @@ import { OperationPanel } from '../components/OperationPanel'
 interface AppliedFilter {
   node_type: string
   keyword: string
-  listing_status: string
 }
 
-const EMPTY_FILTER: AppliedFilter = { node_type: '', keyword: '', listing_status: '' }
+const EMPTY_FILTER: AppliedFilter = { node_type: '', keyword: '' }
 const REFRESH_INTERVAL_MS = 30_000
 
 function authVariant(status: string): 'success' | 'warning' | 'destructive' | 'secondary' {
@@ -79,7 +82,6 @@ export function NodeAssetsPage() {
 
   const [typeDraft, setTypeDraft] = useState('all')
   const [keywordDraft, setKeywordDraft] = useState('')
-  const [listingDraft, setListingDraft] = useState('all')
   const [applied, setApplied] = useState<AppliedFilter>(EMPTY_FILTER)
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -90,6 +92,10 @@ export function NodeAssetsPage() {
   const [testingId, setTestingId] = useState<string | null>(null)
   // 中转「下架接入」写在 t_dataplane_node.scheduling_status（台账 relay 永远 listed），单独拉取用于删除闸门。
   const [relayScheduling, setRelayScheduling] = useState<Record<string, string>>({})
+  // 后端删除闸门按「该 node_id 名下 t_proxy_outlet 行数」判定，这里同源缓存每台落地机的声明条数。
+  const [outletCounts, setOutletCounts] = useState<Record<string, number>>({})
+  // 三个依赖接口全部成功才允许判定闸门；任一失败统一收紧，避免接口异常时误放开删除。
+  const [gateReady, setGateReady] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<NodeAsset | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [blockedUids, setBlockedUids] = useState<string[] | null>(null)
@@ -98,15 +104,25 @@ export function NodeAssetsPage() {
     async (silent = false) => {
       if (!silent) setLoading(true)
       try {
-        const [res, relayRes] = await Promise.all([
+        const [res, relayRes, outletRes] = await Promise.all([
           listNodeAssets(applied),
           listDataPlaneNodes().catch(() => null),
+          listProxyOutlets().catch(() => null),
         ])
         setNodes(res.nodes ?? [])
-        if (relayRes) {
+        if (relayRes && outletRes) {
           const map: Record<string, string> = {}
           for (const n of relayRes.nodes ?? []) map[n.node_id] = n.scheduling_status
           setRelayScheduling(map)
+          const counts: Record<string, number> = {}
+          for (const o of outletRes.outlets ?? []) {
+            counts[o.node_id] = (counts[o.node_id] ?? 0) + 1
+          }
+          setOutletCounts(counts)
+          setGateReady(true)
+        } else {
+          // 任何一项依赖数据拉取失败，删除条件无法确认 → 全部置灰。
+          setGateReady(false)
         }
         setBanner(null)
       } catch (e) {
@@ -149,20 +165,21 @@ export function NodeAssetsPage() {
   )
   const allSelected = nodes.length > 0 && nodes.every((n) => selectedIds.includes(n.node_id))
 
-  // 删除闸门与后端单事务校验保持一致：落地看台账 listing_status，中转看 isolated。
-  const isDelisted = (n: NodeAsset) =>
-    n.node_type === 'relay'
+  // 删除闸门与 admin.DeleteNodeAsset 同源：落地看出口声明行数=0，中转看 isolated。
+  // 出口「下架」只改 listing_status、声明行仍在，所以不能用「是否还有 listed 出口」判断。
+  const canDelete = (n: NodeAsset) =>
+    gateReady &&
+    (n.node_type === 'relay'
       ? relayScheduling[n.node_id] === 'isolated'
-      : n.listing_status === 'delisted'
+      : (outletCounts[n.node_id] ?? 0) === 0)
 
-  const listingLabel = (n: NodeAsset) =>
-    n.node_type === 'relay'
-      ? relayScheduling[n.node_id] === 'isolated'
-        ? '已下架接入'
-        : '已上架接入'
-      : n.listing_status === 'listed'
-        ? '已上架'
-        : '已下架'
+  const deleteHint = (n: NodeAsset) => {
+    if (!gateReady) return '删除条件暂时无法确认（依赖数据加载失败），请刷新页面重试'
+    if (canDelete(n)) return '删除该服务器（不可恢复）'
+    if (n.node_type === 'relay') return '请先在「中转接入」下架接入，并迁移全部固定分配用户，再删除'
+    const count = outletCounts[n.node_id] ?? 0
+    return `该机名下还有 ${count} 条出口声明，请先在「落地出口」删行并发布（草稿删行 → 预览 → 发布），再删除`
+  }
 
   const onDeleteConfirm = async () => {
     if (!deleteTarget) return
@@ -174,14 +191,16 @@ export function NodeAssetsPage() {
         setDeleteTarget(null)
         return
       }
+      // 出口声明在发布阶段已删净，deleted_outlets 恒为 0，不再展示以免误导。
       toast.success(
-        `已删除 ${deleteTarget.node_id}：出口 ${res.deleted_outlets} 个、固定分配 ${res.deleted_assignments} 条`,
+        `已删除 ${deleteTarget.node_id}，主数据已留档至「历史服务器」` +
+          (res.deleted_assignments ? `（清理固定分配 ${res.deleted_assignments} 条）` : ''),
       )
       setSelectedIds((ids) => ids.filter((id) => id !== deleteTarget.node_id))
       setDeleteTarget(null)
       await load(true)
     } catch (e) {
-      toast.error((e as XrpcError).message || '删除失败（请先在所属 tab 下架该服务器）')
+      toast.error((e as XrpcError).message || '删除失败（请先在所属 tab 清理依赖，再删除）')
     } finally {
       setDeleting(false)
     }
@@ -191,7 +210,6 @@ export function NodeAssetsPage() {
     setApplied({
       node_type: typeDraft === 'all' ? '' : typeDraft,
       keyword: keywordDraft.trim(),
-      listing_status: listingDraft === 'all' ? '' : listingDraft,
     })
     setSelectedIds([])
   }
@@ -199,7 +217,6 @@ export function NodeAssetsPage() {
   const onReset = () => {
     setTypeDraft('all')
     setKeywordDraft('')
-    setListingDraft('all')
     setApplied(EMPTY_FILTER)
     setSelectedIds([])
   }
@@ -234,7 +251,7 @@ export function NodeAssetsPage() {
     <div>
       <PageHeader
         title="节点运维台"
-        description="中转 / 落地节点台账、带外公钥纳管与白名单批量运维操作；仅已下架服务器可删除，删除后进入历史服务器页。"
+        description="中转 / 落地节点台账、带外公钥纳管与白名单批量运维操作；落地机需先删净出口声明、中转需先下架接入，才能删除台账。"
         actions={
           <>
             <Button variant="outline" onClick={() => void load(false)} disabled={loading}>
@@ -302,19 +319,6 @@ export function NodeAssetsPage() {
             </SelectContent>
           </Select>
         </div>
-        <div className="w-[140px] space-y-1.5">
-          <Label>上下架</Label>
-          <Select value={listingDraft} onValueChange={setListingDraft}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部状态</SelectItem>
-              <SelectItem value="listed">已上架</SelectItem>
-              <SelectItem value="delisted">已下架</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
         <div className="min-w-[220px] flex-1 space-y-1.5">
           <Label>关键词（节点 ID / 名称 / IP）</Label>
           <Input
@@ -368,7 +372,6 @@ export function NodeAssetsPage() {
                     <TableHead>SSH 连接</TableHead>
                     <TableHead>主机指纹</TableHead>
                     <TableHead>纳管状态</TableHead>
-                    <TableHead>上下架</TableHead>
                     <TableHead className="text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -414,19 +417,6 @@ export function NodeAssetsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant={
-                            (n.node_type === 'relay'
-                              ? relayScheduling[n.node_id] === 'active'
-                              : n.listing_status === 'listed')
-                              ? 'success'
-                              : 'secondary'
-                          }
-                        >
-                          {listingLabel(n)}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
                         <div className="flex justify-end gap-1">
                           <Button variant="outline" size="sm" onClick={() => setBootstrapNode(n)}>
                             <ShieldCheck className="h-3.5 w-3.5" />
@@ -444,14 +434,8 @@ export function NodeAssetsPage() {
                             variant="ghost"
                             size="sm"
                             className="text-destructive hover:text-destructive"
-                            disabled={!isDelisted(n)}
-                            title={
-                              isDelisted(n)
-                                ? '删除该服务器（不可恢复）'
-                                : n.node_type === 'relay'
-                                  ? '请先在「中转接入」下架接入，再删除'
-                                  : '请先在「落地出口」下架该机器，再删除'
-                            }
+                            disabled={!canDelete(n)}
+                            title={deleteHint(n)}
                             onClick={() => setDeleteTarget(n)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -483,14 +467,24 @@ export function NodeAssetsPage() {
         onConfirmed={() => void load(true)}
       />
 
-      {/* 删除确认：仅已下架服务器可点，后端仍按类型做二次校验 */}
+      {/* 删除确认：闸门按出口声明行数 / isolated 判定，后端仍按类型做二次校验与固定用户阻断 */}
       <Dialog open={!!deleteTarget} onOpenChange={(v) => !v && setDeleteTarget(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>删除服务器 {deleteTarget?.node_id}？</DialogTitle>
             <DialogDescription>
-              删除后这台服务器会进入「历史服务器」只读列表，并从「中转接入」「落地出口」「服务器台账」中移除；
-              其名下出口、接入记录与用户固定分配会一并清除，操作不可撤销。客户端下一次 GetLinks 起不再下发这些出口。
+              {deleteTarget?.node_type === 'relay' ? (
+                <>
+                  删除后这台中转机主数据会留档到「历史服务器」只读列表，并从「中转接入」「服务器台账」中移除；
+                  接入记录与全部固定分配（含允许回退的松散固定）会在事务内清除，操作不可撤销。
+                  当前必须先下架接入（isolated）并迁移所有固定分配用户。
+                </>
+              ) : (
+                <>
+                  删除后这台落地机主数据会留档到「历史服务器」只读列表，并从「落地出口」「服务器台账」中移除；
+                  其名下出口声明已提前通过发布流程删净，本次不再改动出口表，操作不可撤销。
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -503,13 +497,14 @@ export function NodeAssetsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* 严格固定用户阻断：需先在用户详情页迁移，不做自动迁移 */}
+      {/* 固定分配用户阻断：严格与松散固定一律先迁移，不做自动解绑 */}
       <Dialog open={!!blockedUids} onOpenChange={(v) => !v && setBlockedUids(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>请先迁移严格固定用户</DialogTitle>
+            <DialogTitle>请先迁移固定分配用户</DialogTitle>
             <DialogDescription>
-              这些用户被严格固定在该中转节点（不允许回退），删除后将无法获得代理链接。请逐个修改其固定分配，完成后再执行删除；本次未做任何变更。
+              这些用户被固定分配在该中转节点（包含允许回退的松散固定），下架或删除都不会自动解绑。
+              请逐个修改其固定分配，完成后再执行操作；本次未做任何变更。
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-48 space-y-1 overflow-y-auto rounded border p-2">

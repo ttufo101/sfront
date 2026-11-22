@@ -24,7 +24,6 @@ import {
 import { useXrpcMutation, useXrpcQuery } from '@/lib/xrpc/hooks'
 import { XrpcError } from '@/lib/xrpc/types'
 import { formatBytes, formatTimestamp } from '@/lib/format'
-import { getAppReleaseDownloadUrl } from '@/lib/upload/fileApi'
 import type { AppVersionRelease } from '@/lib/xrpc/admin-contract'
 
 function StatusBadge({ status }: { status: string }) {
@@ -36,7 +35,6 @@ function StatusBadge({ status }: { status: string }) {
 
 const PLATFORM_LABEL: Record<string, string> = {
   android: 'Android',
-  ios: 'iOS',
   windows: 'Windows',
   mac: 'macOS',
 }
@@ -74,12 +72,15 @@ export function ReleasesPage() {
     }
   }
 
-  // 下载/升级地址：统一用文件服务公开下载链接（http://106.52.77.108:80；
-  // admin 的 update_url 因强制 HTTPS 与当前 80 端口冲突暂不可用，故前端以真实可达地址为准）
-  const resolveDownloadUrl = (rel: AppVersionRelease) => getAppReleaseDownloadUrl(rel.file_id)
+  // 下载地址只认后端签发的 release.update_url（OSS 公开桶）；前端不拼任何 /api/v1 地址。
+  const resolveDownloadUrl = (rel: AppVersionRelease) => rel.update_url || ''
 
   const handleCopyUrl = async (rel: AppVersionRelease) => {
     const url = resolveDownloadUrl(rel)
+    if (!url) {
+      toast.error('该版本暂无下载地址')
+      return
+    }
     try {
       await navigator.clipboard.writeText(url)
       toast.success('已复制下载地址')
@@ -114,7 +115,6 @@ export function ReleasesPage() {
           <SelectContent>
             <SelectItem value="all">全部平台</SelectItem>
             <SelectItem value="android">Android</SelectItem>
-            <SelectItem value="ios">iOS</SelectItem>
             <SelectItem value="windows">Windows</SelectItem>
             <SelectItem value="mac">macOS</SelectItem>
           </SelectContent>
@@ -217,11 +217,15 @@ export function ReleasesPage() {
                   </TableCell>
                   <TableCell className="text-center">
                     <a
-                      href={resolveDownloadUrl(rel)}
+                      href={resolveDownloadUrl(rel) || undefined}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-sm text-primary hover:underline"
-                      title={resolveDownloadUrl(rel)}
+                      className={
+                        resolveDownloadUrl(rel)
+                          ? 'text-sm text-primary hover:underline'
+                          : 'pointer-events-none text-sm text-muted-foreground'
+                      }
+                      title={resolveDownloadUrl(rel) || '暂无下载地址'}
                     >
                       下载
                     </a>

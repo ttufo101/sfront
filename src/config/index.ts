@@ -1,7 +1,7 @@
 interface AppConfig {
   /** 后端网关基址，留空表示同源（由网关把 /startlandapi 反代到后端） */
   apiBase: string
-  /** 文件服务基址（APK/日志上传与下载，独立 REST 服务，协议不同于网关） */
+  /** 文件服务基址（仅用于上传，独立 REST 服务；下载地址一律由后端签发，协议不同于网关） */
   fileApiBase: string
   /** 应用版本号，写入 xrpc 信封 com.app_ver */
   appVersion: string
@@ -9,8 +9,6 @@ interface AppConfig {
   devType: string
   /** 后台管理调用路径（统一网关） */
   adminEndpoint: string
-  /** 文件服务免 owner 校验的服务令牌（仅反馈图片下载使用，须与 fileupload SERVICE_TOKEN 一致） */
-  fileServiceToken: string
 }
 
 const env = import.meta.env
@@ -23,5 +21,4 @@ export const config: AppConfig = {
   devType: env.VITE_DEV_TYPE ?? 'pc',
   // 用户决策：统一网关由 /tools/adminapi 改为 /startlandapi
   adminEndpoint: '/startlandapi',
-  fileServiceToken: env.VITE_FILE_SERVICE_TOKEN ?? '',
 }

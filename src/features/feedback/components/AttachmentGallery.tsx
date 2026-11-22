@@ -1,51 +1,93 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, ImageOff, Loader2, RefreshCw, ZoomIn } from 'lucide-react'
 import { formatBytes } from '@/lib/format'
 import type { FeedbackAttachment } from '@/lib/xrpc/admin-contract'
-import { fetchFeedbackImageBlob } from '@/lib/upload/fileApi'
-
-type ImgState = 'loading' | 'loaded' | 'error'
 
 /**
- * 缩略图：用 file_id 走相对路径 + 管理员 token 取 blob 渲染。
- * feedback-files GET 当前要求鉴权（无 token 401），故不能裸用 <img src=url>，必须 fetch 带 token。
+ * 反馈附件展示：GetFeedbackDetail 为每个附件签发短期 OSS URL（attachment.url）。
+ * 列表接口不签发 URL，因此本组件只在详情页使用，且只用 url 直接渲染原图，
+ * 不再拼任何 /api/v1/feedback-files/{file_id} 之类的旧下载地址。
+ *
+ * url 为空或加载失败时保留文件名 / 尺寸 / 类型占位；短期 URL 过期（常见为 403）
+ * 时重新请求一次 GetFeedbackDetail 换新 URL，最多自动刷新一次，避免死循环。
+ * 浏览器 <img onError> 拿不到 HTTP 状态码，统一按「加载失败」处理即可。
+ *
+ * 附件状态以父页面为唯一数据源：刷新后父组件用新 ticket（以及灯的 zoom）下发新 url，
+ * 本组件不自行保存 URL 副本，缩略图与灯箱天然一致。
  */
+
+/** 重新拉取详情并返回同一 file_id 的新附件；失败或无新 URL 时返回 null。 */
+type RefreshAttachment = (fileId: string) => Promise<FeedbackAttachment | null>
+
+type ImgState = 'loading' | 'loaded' | 'failed'
+
+function Placeholder({
+  att,
+  reason,
+  onRefresh,
+}: {
+  att: FeedbackAttachment
+  reason: string
+  onRefresh?: () => void
+}) {
+  return (
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-muted/80 px-2 text-center text-xs text-muted-foreground">
+      <ImageOff className="h-5 w-5" />
+      <span className="max-w-full truncate" title={att.file_name}>{att.file_name || '附件'}</span>
+      <span className="text-[11px]">{att.mime_type || '未知类型'} · {formatBytes(att.size_bytes)}</span>
+      <span className="text-[11px]">{reason}</span>
+      {onRefresh && (
+        <button
+          type="button"
+          onClick={onRefresh}
+          className="mt-1 inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+        >
+          <RefreshCw className="h-3 w-3" /> 重新获取
+        </button>
+      )}
+    </div>
+  )
+}
+
 function Thumbnail({
   att,
   onZoom,
+  onRefresh,
 }: {
   att: FeedbackAttachment
   onZoom: (a: FeedbackAttachment) => void
+  onRefresh?: RefreshAttachment
 }) {
-  const [state, setState] = useState<ImgState>('loading')
-  const [src, setSrc] = useState('')
-  const [nonce, setNonce] = useState(0) // 重试计数
+  const [state, setState] = useState<ImgState>(att.url ? 'loading' : 'failed')
+  // 自动刷新次数只在「换附件」时重置；父页面下发新 url 不重置，杜绝 403 死循环。
+  const autoRefreshes = useRef(0)
 
   useEffect(() => {
-    let revoked = false
-    let objectUrl = ''
-    setState('loading')
-    setSrc('')
-    fetchFeedbackImageBlob(att.file_id)
-      .then((url) => {
-        if (revoked) {
-          URL.revokeObjectURL(url)
-          return
-        }
-        objectUrl = url
-        setSrc(url)
-        setState('loaded')
-      })
-      .catch(() => {
-        if (!revoked) setState('error')
-      })
-    return () => {
-      revoked = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [att.file_id, nonce])
+    setState(att.url ? 'loading' : 'failed')
+    autoRefreshes.current = 0
+  }, [att.file_id])
 
-  const retry = () => setNonce((n) => n + 1)
+  // 详情刷新带回新 url（含灯箱触发的刷新）：key 变化使 <img> 重新挂载，状态回到 loading。
+  useEffect(() => {
+    if (att.url) setState('loading')
+  }, [att.url])
+
+  const refresh = async (manual = false) => {
+    if (!onRefresh) {
+      setState('failed')
+      return
+    }
+    if (!manual) {
+      if (autoRefreshes.current >= 1) {
+        setState('failed')
+        return
+      }
+      autoRefreshes.current += 1
+    }
+    const next = await onRefresh(att.file_id)
+    // 拿到新 url 时由父页面 setDetail 下发，att.url effect 接管；没拿到新 url 才落到占位。
+    if (!next?.url || next.url === att.url) setState('failed')
+  }
 
   return (
     <div className="group relative aspect-square overflow-hidden rounded-md border bg-muted/40">
@@ -54,26 +96,23 @@ function Thumbnail({
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
       )}
-      {state === 'loaded' && src && (
+      {state !== 'failed' && att.url && (
         <img
-          src={src}
+          key={att.url}
+          src={att.url}
           alt={att.file_name}
           className="h-full w-full cursor-zoom-in object-cover"
+          onLoad={() => setState('loaded')}
+          onError={() => void refresh()}
           onClick={() => onZoom(att)}
         />
       )}
-      {state === 'error' && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-muted/80 px-2 text-center text-xs text-muted-foreground">
-          <ImageOff className="h-5 w-5" />
-          <span>图片加载失败</span>
-          <button
-            type="button"
-            onClick={retry}
-            className="mt-1 inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
-          >
-            <RefreshCw className="h-3 w-3" /> 重试
-          </button>
-        </div>
+      {state === 'failed' && (
+        <Placeholder
+          att={att}
+          reason={att.url ? '图片加载失败' : '暂无访问地址'}
+          onRefresh={onRefresh ? () => void refresh(true) : undefined}
+        />
       )}
       {state === 'loaded' && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-opacity group-hover:bg-black/30 group-hover:opacity-100">
@@ -87,9 +126,11 @@ function Thumbnail({
 export function AttachmentGallery({
   attachments,
   onZoom,
+  onRefresh,
 }: {
   attachments?: FeedbackAttachment[]
   onZoom?: (a: FeedbackAttachment) => void
+  onRefresh?: RefreshAttachment
 }) {
   if (!attachments || attachments.length === 0) return null
   const missingId = attachments.some((a) => !a.file_id)
@@ -101,7 +142,7 @@ export function AttachmentGallery({
         {attachments.map((att) =>
           att.file_id ? (
             <div key={att.file_id} className="space-y-1">
-              <Thumbnail att={att} onZoom={onZoom ?? (() => {})} />
+              <Thumbnail att={att} onZoom={onZoom ?? (() => {})} onRefresh={onRefresh} />
               <p className="truncate text-xs" title={att.file_name}>
                 {att.file_name}
               </p>
@@ -112,7 +153,7 @@ export function AttachmentGallery({
             </div>
           ) : (
             <div
-              key={att.sha256 || att.file_name || Math.random()}
+              key={att.sha256 || att.file_name}
               className="flex aspect-square flex-col items-center justify-center gap-1 rounded-md border bg-muted/40 p-2 text-xs text-muted-foreground"
             >
               <ImageOff className="h-5 w-5" />
@@ -133,56 +174,49 @@ export function AttachmentGallery({
 export function Lightbox({
   att,
   onClose,
+  onRefresh,
 }: {
   att: FeedbackAttachment | null
   onClose: () => void
+  onRefresh?: RefreshAttachment
 }) {
-  const [state, setState] = useState<ImgState>('loading')
-  const [src, setSrc] = useState('')
+  const [state, setState] = useState<ImgState>(att?.url ? 'loading' : 'failed')
+  const autoRefreshes = useRef(0)
 
   useEffect(() => {
-    if (!att) return
-    let revoked = false
-    let objectUrl = ''
-    setState('loading')
-    setSrc('')
+    setState(att?.url ? 'loading' : 'failed')
+    autoRefreshes.current = 0
+  }, [att?.file_id])
+
+  useEffect(() => {
+    if (att?.url) setState('loading')
+  }, [att?.url])
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
-    fetchFeedbackImageBlob(att.file_id)
-      .then((url) => {
-        if (revoked) {
-          URL.revokeObjectURL(url)
-          return
-        }
-        objectUrl = url
-        setSrc(url)
-        setState('loaded')
-      })
-      .catch(() => {
-        if (!revoked) setState('error')
-      })
-
-    return () => {
-      revoked = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-      window.removeEventListener('keydown', onKey)
+  const refresh = async (manual = false) => {
+    if (!onRefresh || !att) {
+      setState('failed')
+      return
     }
-  }, [att, onClose])
+    if (!manual) {
+      if (autoRefreshes.current >= 1) {
+        setState('failed')
+        return
+      }
+      autoRefreshes.current += 1
+    }
+    const next = await onRefresh(att.file_id)
+    if (!next?.url || next.url === att.url) setState('failed')
+  }
 
   if (!att) return null
-
-  const download = () => {
-    if (!src) return
-    const a = document.createElement('a')
-    a.href = src
-    a.download = att.file_name || att.file_id
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-  }
 
   return (
     <div
@@ -197,17 +231,32 @@ export function Lightbox({
             <Loader2 className="h-6 w-6 animate-spin text-neutral-300" />
           </div>
         )}
-        {state === 'loaded' && src && (
+        {state !== 'failed' && att.url && (
           <img
-            src={src}
+            key={att.url}
+            src={att.url}
             alt={att.file_name}
             className="max-h-[90vh] max-w-[90vw] rounded-lg object-contain"
+            onLoad={() => setState('loaded')}
+            onError={() => void refresh()}
           />
         )}
-        {state === 'error' && (
-          <div className="flex h-64 w-96 flex-col items-center justify-center gap-2 rounded-lg bg-neutral-900 text-sm text-neutral-300">
+        {state === 'failed' && (
+          <div className="flex h-64 w-96 flex-col items-center justify-center gap-2 rounded-lg bg-neutral-900 px-6 text-center text-sm text-neutral-300">
             <ImageOff className="h-6 w-6" />
-            图片加载失败（请确认管理员已登录且网络可访问文件服务）
+            <span>{att.url ? '图片加载失败或访问地址已过期' : '暂无访问地址'}</span>
+            <span className="text-xs text-neutral-400">
+              {att.file_name} · {att.mime_type || '未知类型'} · {formatBytes(att.size_bytes)}
+            </span>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={() => void refresh(true)}
+                className="mt-1 inline-flex items-center gap-1 rounded bg-neutral-800 px-2 py-1 text-xs text-neutral-200 hover:bg-neutral-700"
+              >
+                <RefreshCw className="h-3 w-3" /> 重新获取
+              </button>
+            )}
           </div>
         )}
         <div className="mt-2 text-center text-xs text-neutral-300">
@@ -215,14 +264,18 @@ export function Lightbox({
           {formatBytes(att.size_bytes)}
         </div>
         <div className="mt-2 flex justify-center gap-3">
-          <button
-            type="button"
-            onClick={download}
-            disabled={state !== 'loaded'}
-            className="inline-flex items-center gap-1 rounded bg-neutral-800 px-3 py-1 text-xs text-neutral-200 hover:bg-neutral-700 disabled:opacity-50"
+          <a
+            href={att.url || undefined}
+            download={att.file_name || att.file_id}
+            target="_blank"
+            rel="noreferrer"
+            aria-disabled={!att.url || state === 'failed'}
+            className={`inline-flex items-center gap-1 rounded bg-neutral-800 px-3 py-1 text-xs text-neutral-200 hover:bg-neutral-700 ${
+              !att.url || state === 'failed' ? 'pointer-events-none opacity-50' : ''
+            }`}
           >
             <Download className="h-3.5 w-3.5" /> 下载原图
-          </button>
+          </a>
           <button
             type="button"
             onClick={onClose}

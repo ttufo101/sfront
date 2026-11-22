@@ -1029,5 +1029,126 @@
 
 **建议路径**：本次先按单语言落地（数据层，零代码耦合），保持「名字由模板与声明提供、渲染器不硬编码」这条缝；真上多语言时走 B，改动面 = proto 加 `lang` + `proxyrender` 加一次占位符替换 + 出口表加 locale 字段 + App 传 locale，发布链路与门户不动。管理后台自身界面若要多语言，另按常规 i18n（字典）处理，与订阅配置互不干扰。
 
+> **11-21 修正**：上表「B 推荐」作废。核查 `GetLinksRequest` 为空、订阅消费方只有自家 App 后，结论改为**优先 A**：YAML 里的 `name` 是订阅协议标识符，服务端只发稳定 ID，显示名由客户端 locale map 承担；后端不为多语言准备模板。见 §14.11。
+
+---
+
+### 14.11 稳定策略组契约修复 & 台账/反馈收口（2026-11-21 16:40）
+
+**背景**：11-17 用 SQL 直接把组名改成 `Proxy / 自动选择 / 故障转移`（§14.10），绕过 `UpdateProxyConfig`；11-18 后端引入稳定 ID 契约 `proxy / auto_select / failover`（`libs/proxyrender/render.go` 常量 + `ValidateClientBase`），11-20 15:37 重编 admin 把新校验带上线 → `PreviewProxyChange` 报 `client base template is missing stable proxy group "proxy" / "auto_select"`，**所有出口发布被阻塞**。前端 `validateProxyConfig.ts` 仍按 type 校验，与服务端契约漂移。
+
+| 位置 | 改动 |
+|---|---|
+| `t_admin_proxy_config.content` | 精确替换：3 个组名 → `proxy / auto_select / failover`；父组引用 → `[auto_select, failover]`；行尾 `,Proxy` → `,proxy` **382 处**（含 `MATCH,Proxy`）。禁止全局 `Proxy→proxy`，会误伤 `smartdnsProxy.com` 等域名；模板本身不含 `ANYTLS_PASSWORD` / `RELAY_HOST`（占位符由 `buildClientProxies` 生成） |
+| 保存方式 | 一次性 gRPC 探针调 `UpdateProxyConfig`（`expected_revision=4` + `client_request_id` + `operation_reason`），服务端二次校验通过，**revision 4→5**；不再直接改 SQL |
+| 前端 | `validateProxyConfig.ts` 与 `ValidateClientBase` 对齐：恰好 3 个稳定组、type、父组引用顺序、子组为空、rules target 拒绝旧名/本地化名，违规由 warning 提为 error；`ProxyConfigPage` 文案明确「组名是订阅协议 ID，不是界面文案」 |
+
+**验证**：`PreviewProxyChange ok=true errors=[]`，`relay_digest=53803f6a…` / `landing_digest=160ccc26…` 与 runtime revision=11 完全一致（**零配置批次**）；`GetLinks`（老 starcore 11-16 二进制）正常渲染 3 个出口 + 稳定组 ID → **不需要重编 starcore**。模板变更会改变 `total_digest`，未完成草稿须重新预览取 `expected_digest`。
+
+**用户决策（下架收口）**：下架只在落地出口页按端口做（`SetOutletListing`）；台账页不放任何下架按钮/状态列/筛选项，不新增「服务器下架」RPC；中转下架走「中转接入」`scheduling_status=isolated`。`t_node_asset.listing_status` 无写入点、恒为 listed，删除闸门以「该 node_id 名下 `t_proxy_outlet` 行数=0」为准 —— **出口「下架」只改状态、声明行仍在，仍不能删台账**。台账页删除按钮改为按 `listProxyOutlets()` 派生同源判定；前后端与 `deployer.proto` 的误导注释已订正。恒真 `listing_status` 过滤（deployer `data.go:96` / `release.go:270`、admin `proxy_outlets_v2.go:105`）本轮**未删**：行为无差异，删除需重编 admin+deployer 而工作区有大量未提交源码，留待下次正常上线时清理。
+
+**诊断日志**：19 条历史 diagnostic 工单的 `t_feedback_attachment` / `t_file_object` 均为 0 行，属数据断裂而非前端 bug。前端补 `!file_id` 时的「诊断日志不可用」提示 + 日志「刷新地址」按钮。用临时身份跑通完整新链路：`POST /api/v1/log-files` 201 → OSS 私有桶 `deploye` 对象 + `t_file_object` ready → `SubmitDiagnosticLog` → `t_feedback_attachment(diagnostic-log,bound)` → `GetFeedbackDetail` 返回非空 `file_id` + `log_url` → 下载 200 且 SHA-256 一致。历史 19 条**未删除**（不可逆，待确认）；保留 1 条可复验样本 `diag_5713519cfc29408c8981bd8d4d01e250`。
+
+**产物**：`index-BhdRp7bD.js`，dist 发 develop-tg `/opt/starland-admin-web` 并 reload openresty；`tsc --noEmit` + `vite build` 通过；探针源码与临时凭据已清理。
+
+---
+
+### 14.12 服务器删除边界与阻断收口（2026-11-22 11:50）
+
+**用户补充语义**：删除 = 清除相关数据库记录、页面只在「历史服务器」展示；中转删除需先下架，落地删除需先删净关联落地出口。**拍板**：① 保持软删（零迁移），「清除」定义为「活跃依赖硬删 + 从所有活跃视图移除」，主数据 `t_node_asset.deleted_at` 留档供历史页读取；不做物理删除 + 归档表。② 松散固定用户（`allow_fallback=1`）**一并纳入阻断清单，要求先迁移**，删除/下架都不自动解绑。
+
+**删除的数据边界（三段）**
+- 硬删（事务内）：`t_dataplane_node` / `t_user_relay_assignment`（仅中转）；落地出口声明由发布流程提前删净，删除事务**不再触碰 `t_proxy_outlet`**。
+- 软删留档：`t_node_asset.deleted_at`；`ListNodes` / `ListProxyLandingNodes` / `ListDeployableNodeIDs` 均按 `deleted_at IS NULL` 过滤，历史页用 `include_deleted=true` 读。
+- 保留追溯：`t_node_task`(30) / `t_app_deployment` / `t_admin_audit_log` / `t_dataplane_usage_cursor`(18，TTL 自清)。`node_id` 被软删行占主键，删除后不可复用、不可恢复。
+
+| 问题 | 修复 |
+|---|---|
+| 落地分支残留 `DELETE FROM t_proxy_outlet WHERE node_id=?`（闸门已保证 0 行，恒空）且与出口页并发发布时会静默吞掉新声明、不触发配置发布 → 幽灵规则 | 删掉该 DELETE，改为纯校验；`deleted_outlets` 退化为恒 0 的历史字段（proto 注释同步） |
+| `PublishProxyChange` 全链路不校验 `node_id`，删完台账后残留草稿一发布就能插回已删机器的出口 | 新增 `validateOutletNodeRefs`：`pbSpecsToDB` 之后、`renderDesired` 之前，用 `ListProxyLandingNodes`（已过滤 `deleted_at`）逐个校验，失败返回 `port N references deleted or unknown landing node` |
+| 前端 `listProxyOutlets().catch(() => null)` 失败时 `outletNodeIds` 退化为空集合 → 所有落地机删除按钮被放开（中转分支却收紧，方向不对称） | 引入 `gateReady`：三个依赖接口全成功才允许判定闸门，任一失败统一置灰；`outletCounts` 改存每台声明条数，hover 直接提示「还有 N 条」 |
+| 闸门只拦 `allow_fallback=0`；删除事务却 `DELETE` 全部固定分配 → 松散用户被静默解绑 | `ListBlockingUsersForDelist` 与删除事务内的分配查询都去掉 `allow_fallback=0`，全部固定用户返回 `blocked_uids`；下架与删除口径同源 |
+| `ErrNotDelisted` 统一返回 `server must be delisted before deletion` | 拆成 `ErrOutletsRemain` / `ErrRelayNotIsolated`，服务层回传可执行的中文下一步提示 |
+| 历史页「删除时状态」列读恒 listed 的死字段 / 中转硬编码；弹窗文案混用两类条件；toast 显示恒 0 的「出口 N 个」；`ListDeployableNodeIDs` 恒真 `listing_status='listed'` | 删假列、按类型分弹窗文案、toast 改「已留档至历史服务器」、清掉 admin 侧死 SQL |
+
+**验证**：`go test -count=1 ./...` 全绿 → `make build` → `/opt/admin/admin.new` → `mv -f` → `/opt/admin/setup.sh restart`（`starland-admin active`）。临时插入一条 `allow_fallback=1` 测试行后，delist 门禁 SQL 与删除门禁 SQL **都返回该 uid**，随即清理（表恢复 0 行）。一次性 gRPC 探针：`PreviewProxyChange ok=true errors=[]`、`relay_digest=53803f6a…` / `landing_digest=160ccc26…` 与线上一致（零批次）；`PublishProxyChange` 带不存在的 node_id 被拒且明确报端口。**未实际执行任何删除**，出口 3 行 / 两台 relay active / 模板 revision=5 均未变。产物 `index-B915-rUj.js`，`tsc --noEmit` + `vite build` 通过，dist 发 develop-tg 并 reload openresty，index HTTP 200；新文案全命中、旧文案计数 0。探针源码、测试数据、临时二进制已清理；`/opt/admin/admin.bak-20261122` 与 `/tmp/wb_bak_20261122/` 为回滚备份。
+
+**遗留**：deployer `release.go:270` 仍有 1 处恒真 `listing_status='listed'`，行为零差异但清理需重编 deployer；当前工作区有 20+ 未提交源码，重编会一并带入，留待下次 deployer 正常上线时清理。`admin.proto` 本轮只改注释（口径同步），未重生成 pb.go，功能无影响。
+
+---
+
+## 15. OSS 改造后管理后台调整（2026-11-20 15:10）
+
+**后端现状（由其他代理完成，本轮只读核查）**：fileupload 存储层从 MinIO 换为 OSS —— 公开桶 `silentapp` / `https://oss.silentapp.store`（安装包），私有桶 `deploye`（cn-heyuan，预签名）。`router.go` 只剩 5 个 POST 上传路由（`log-files` / `feedback-files` / `app-releases` / `deployer-artifacts` / `deployer-secrets`），**所有 HTTP GET 下载路由与 openresty 的 GET location 已删**。访问地址改由 gRPC `GetFileAccessUrl` / `BatchGetFileAccessUrls` 签发：`FileService.responseForRecord` 对 `app-release` 返回 `appBaseURL + objectKey`（公开），其余走 `PresignGet`；TTL 默认 log/feedback 7d、artifact 1h、secret 10min，`config.go` 启动时强校验四个 TTL > 0。admin 的 `attachFeedbackFileURLs` 已在 `GetFeedbackDetail`（**仅详情，列表不签发**）批量为 `attachments[]` 写 `url`；deployer 也已改为自己取短期 URL。安装包对象键 `app/<platform>/<file_id>`，与 admin 拼的 `update_url = https://oss.silentapp.store/app/<platform>/<file_id>` 一致。
+
+### 15.1 对其他代理清单的独立复核
+
+| 条目 | 复核结论 |
+|---|---|
+| 1 反馈详情「小改」 | ❌ 实为主要工作量：`AttachmentGallery` 的 `Thumbnail` / `Lightbox` 原本都走 `fetchFeedbackImageBlob(file_id)` 打已删的 `GET /api/v1/feedback-files/{id}`，线上 100% 加载失败。「删除『后端尚未提供访问地址』提示」在当前代码里**不存在**，只有 `admin-contract.ts` 的过时注释 |
+| 2 诊断日志 | ⚠️ 契约缺口属实，但 `GetFileAccess` 通用按 `file_id` 且 log TTL 已配 → 后端补 `log_url` 约 10 行即可，不该长期禁用按钮。本轮**不改后端**（`/opt/admin/admin` 11-20 09:29 刚由后端代理部署，避免并行改 proto/pb.go 冲突），前端预留可选字段并禁用按钮（同日 15:40 后端代理停止改动后已补齐上线，见 §15.6） |
+| 3 安装包发布 | ⚠️ 前端原已实现 SHA-256 / UUID v4 / `Authorization`+`Idempotency-Key`+`X-File-Size`+`X-File-SHA256` / 表单三字段 / 201·200 / `size`→`size_bytes` / request_id / 进度取消，真正要改只 3 处。后端白名单 `android/apk`、`windows/exe`、`mac/dmg+pkg`，**macOS 已支持 pkg、iOS/IPA 下线**（旧记忆「仅 dmg」作废） |
+| 4 Deployer 页面 | ⚠️ 本来就只提交 `file_id/sha256` 元数据，无需改；但实测 openresty 缺两个 POST location，制品/证书上传落到 `location /api/` 的 `deny all` → **403，P0 阻塞** |
+| 5 抽公共上传组件 | ❌ 过度设计，不做：`fileApi.ts` 已覆盖清单 7 项能力中的 6.5 项，页面层重复的是表单状态而非上传协议。仅补「上传成功展示 request_id」 |
+
+### 15.2 本轮改动（前端，零兼容包袱）
+
+| 文件 | 改动 |
+|---|---|
+| `AttachmentGallery.tsx` | 重写：`Thumbnail` / `Lightbox` 只用 `attachment.url` 直接 `<img src>`；`url` 为空或加载失败时保留文件名 / 尺寸 / 类型占位；`<img onError>` 统一按失败处理并重新请求一次 `GetFeedbackDetail` 换新 URL（`key={url}` 强制重载、刷新计数按 `file_id` 维度限 1 次防 403 死循环），另有手动「重新获取」；下载原图改为直连短期 URL |
+| `FeedbackPage.tsx` | 新增 `refreshAttachment(fileId)`：重拉详情 `setDetail` 并返回同一 `file_id` 的新附件，传给图集与灯箱；删掉 `fetch + Authorization + blob` 的日志下载逻辑；日志按钮在 `detail.log_url` 存在时渲染 `<a href>`，否则**禁用**并注明待后端签发，绝不指向旧接口 |
+| `fileApi.ts` | 删除 4 个已失效函数 `getAppReleaseDownloadUrl` / `getDiagnosticLogDownloadUrl` / `getFeedbackImageUrl` / `fetchFeedbackImageBlob`；上传协议不变；注释改为「只负责上传、下载地址由后端签发」 |
+| `admin-contract.ts` | 附件 `url` 注释改为「详情签发的短期 OSS URL、列表不签发、签发失败为空」；`AdminFeedbackTicket` 加可选 `log_url`；发布契约去掉 ios/ipa 口径 |
+| `ReleasesPage.tsx` | 下载地址改用 `rel.update_url`（空值时链接置灰、复制提示无地址）；删平台标签与筛选里的 iOS |
+| `ReleaseUploadPage.tsx` | 删 `PLATFORM_PACKAGE.ios` 与 iOS 选项；上传成功后展示 `request_id` |
+| `config/index.ts` / `.env` / `.env.example` | 删除 `VITE_FILE_SERVICE_TOKEN`：前端不再持有服务令牌，也不再把它编进 bundle |
+| `readme.md` | 顶部加 OSS 改造说明，修正 §2/§4/§6.1/§6.2/§8.2 中 MinIO 与 HTTP 下载的过时描述；§6.4 保留为历史排障记录 |
+| `tools/feedback-file-tool.mjs` | 删除：旧 MinIO 时代的一次性联调脚本，打的是已下线的 `GET /api/v1/feedback-files/{id}`，不参与构建 |
+
+**刷新链路**：`FeedbackPage.refreshAttachment(fileId)` 一次 `GetFeedbackDetail` 同时 `setDetail`（缩略图）与 `setZoom`（灯箱），附件 URL 只有父页面这一份数据源，缩略图与灯箱不会各存一份过期地址。`onError` 最多自动刷新 1 次（计数器按 `file_id` 维度、父页面下发新 url 不重置），新 url 以 `key={url}` 强制 `<img>` 重新挂载；手动「重新获取」不限次。
+
+### 15.3 运维修复（P0）
+
+develop-tg `/usr/local/openresty/nginx/conf/nginx.conf` 在 `app-releases` location 之后增量补两个精确 location：`= /api/v1/deployer-artifacts`（`client_max_body_size 501m`）与 `= /api/v1/deployer-secrets`（`11m`），均 `limit_except POST OPTIONS { deny all; }` + OPTIONS 预检 204 + `proxy_request_buffering off` + `proxy_pass http://fileupload_backend`，与其它三个上传入口同模板。备份 `nginx.conf.bak-wb-20261120`；`nginx -t` 通过、`systemctl reload openresty`（active）。
+
+探测（develop-hy → `http://106.52.77.108`）：`OPTIONS` 三个上传入口全 **204**；`GET` 五个前缀全 **403**（下载仍关闭，未误开）；旧的 `log-files` / `app-releases` GET 亦 403。
+
+### 15.4 验证
+
+`npx tsc --noEmit` + `npx vite build` 通过 → `index-YdAOCgty.js` / `index-sB2Pf3Dg.css`；dist 发 develop-tg、`systemctl reload openresty`，线上 `index.html` 已引用新 bundle。线上 bundle 只读核对：新文案（`下载日志（待后端签发地址）` / `暂无访问地址` / `刷新附件访问地址失败` / `request_id：`）present；`X-Service-Token`、`VITE_FILE_SERVICE_TOKEN`、`/api/v1/log-files/`、`/api/v1/feedback-files/`、`iOS（ipa）` 计数全 **0**；三个上传端点与 `X-File-SHA256` / `Idempotency-Key` 仍在；`oss.silentapp.store` 计数 0（前端不拼 OSS 地址）。线上 bundle HTTP 200、openresty active。本地与远端临时脚本均已清理。
+
+`t_feedback_attachment` / `t_admin_app_release` 当前均 **0 行**，无法用真实工单/发布记录做端到端渲染验证；已改为核查代码链路（`BatchGetFileAccessUrls` → `responseForRecord` → `PresignGet`，四类 TTL 均 >0 且启动强校验）与线上 bundle 字符串。App 刷新订阅、真实上传一条反馈图或发布一个安装包后即可实测。
+
+### 15.5 仍待后端 / 其他代理
+
+1. ✅ **诊断日志 `log_url` 已补齐上线（见 §15.6）**：`AdminFeedbackTicket.log_url = 24` + pb.go 单文件重生成 + `attachFeedbackFileURLs` 一并签发日志 + admin 服务原子替换重启；前端保留可选字段与禁用兜底，业务逻辑零改动。
+2. `deployer-secrets:upload` 目前只验有效 JWT（`RequirePermission` 标记不拦截），任何登录账号都能传证书；建议后端收紧为管理员专用。
+3. 私有桶 log/feedback 的 URL TTL 为 **7 天**，与「短期 URL」口径不符，若要求更短由后端在 `FEEDBACK_URL_TTL` / `LOG_URL_TTL` 调整；TTL 变短后前端的 403 刷新逻辑正好兜底。
+4. develop-tg 的 MinIO `:9000` 进程与历史前端 bundle 属遗留清理；`nginx.conf.bak-wb-20261120` 为本次备份。
+5. §13.15 凭据轮换仍有效：前端已不再持有 service token，但管理员密码与 service token 明文仍在 git 历史与后端配置中，须轮换。
+
+### 15.6 后端补齐诊断日志访问 URL（11-20 15:40，本会话实施）
+
+用户确认「后端当前没有修改了」后，把 §15.5 第 1 项从「待后端」落地。**只动 admin 一处服务，网关 / fileupload / deployer / 其它 proto 文件全部不动。**
+
+| 层 | 改动 |
+|---|---|
+| proto | `/root/sproj/proto/starland/admin.proto` 的 `AdminFeedbackTicket` 加 `string log_url = 24;`（最大号 23、`reserved 20`，故用 24），注释写明「仅详情签发、列表不签发、失败为空」 |
+| pb.go | **单文件** `protoc -I . -I ./third_party --go_out=<tmp> --go_opt=paths=source_relative starland/admin.proto` 重生成 `src/starland/admin.pb.go`。事先用同一命令对未改动的 proto 生成一次、与现有文件 `diff -q` **字节一致**，确认命令与线上产物同源；改后 diff 仅 4 个 hunk（struct / getter / rawDesc×2），`gofmt -l` 为空。没有跑 `make compile`（会清空整个 `src/`，把其他代理未提交的 `deployer.proto` / `fileupload.proto` 一起卷入） |
+| admin service | `feedback_files.go::attachFeedbackFileURLs` 把 `ticket.GetFileId()` 追加进 `ids`（仅非空时），响应里按 `item.GetFileId()` 分别写 `ticket.LogUrl` 与 `attachments[id].Url`；`item.GetFile() == nil`（对象不存在 / 签发失败）静默跳过，RPC 整批失败也不影响反馈正文。列表接口仍不调用该函数 |
+| 单测 | `admin_test.go` 的 `staticFileUploadClient` 改为按全部 `file_ids` 回填；新增 4 个用例：图片 + 日志同时签发、只有日志也能签发、日志签发失败不拖累图片、`json.Marshal` 必须输出 snake_case `log_url` 且空值时省略 |
+
+**为什么网关不用动**：`EncodeEncryptResponse` 把 `pb.Response.Data` 当 `json.RawMessage` 原样透传，data 内部字段由 admin 的 pb struct `json:` tag 决定；新增字段的 tag 是 `json:"log_url,omitempty"`，与前端契约 `log_url` 完全对齐。网关不解析 data，因此无需重编 / 重启。
+
+**上线**：`make build` → `bin/admin`（83,211,861 B / sha256 `7626791e…`）→ `cp` 到 `/opt/admin/admin.new` 后 `mv -f` 原子替换（保留 `admin.bak-202611201540` 回滚点）→ `/opt/admin/setup.sh restart`（底层 `starland-admin.service`）→ active、pid 3321029。
+
+**验证**：`go test ./...` 全绿（service 包 6 个用例 PASS）；只读 gRPC 探针（`xmd-uid` 注入管理员 uid，直连 `127.0.0.1:8050` 调 `GetFeedbackDetail`）返回真实工单 JSON，字段全为 snake_case、服务无异常；探针用后即删。
+
+**数据链路核准**：诊断日志的 `file_id` 不在 `t_feedback_ticket`（该表无此列），而是 feedback 服务 `CreateTicket` 把日志写成 `t_feedback_attachment` 里 `file_kind='diagnostic-log'` 的一条，`loadAttachments` 对 `ticket_type='diagnostic'` 回填到 `Ticket.FileID`，`toProtoTicket` 只把 `feedback-image` 放进 `attachments[]` —— 所以日志恰好走本次新增的那条 `ids` 分支，不会与图片附件重复。线上 `t_feedback_attachment` / `t_file_object` 当前均 0 行、26 条工单都是 feedback 类型，故真实工单 `log_url` 暂为空（按钮置灰），待 C 端上传新的诊断日志后即可实测下载。
+
+**前端联动（仅文案，零业务逻辑改动）**：`admin-contract.ts` 的 `log_url` 注释改为「由详情与图片一并签发、失败则省略」；`FeedbackPage.tsx` 禁用态文案由「待后端签发地址」改为「暂无地址」并更新 title；`readme.md` §4 / §6.2 同步。`npx tsc --noEmit` + `npx vite build` → `index-DIzkuzUS.js`，已发 develop-tg 并 reload；线上 bundle 200，新文案 present、旧文案与 `X-Service-Token` / 旧 GET 路径计数 0。
+
+**本轮判断不动的两项**（§15.5 的 2 / 3，理由是不属于「让 OSS 改造生效」的联动范围，且各自动到独立安全边界）：`deployer-secrets:upload` 权限收紧、log/feedback URL TTL 7 天调短。二者都需要单独确认，未擅自改动。
+
 
 

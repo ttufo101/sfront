@@ -1,7 +1,7 @@
 // 中转接入 tab（统一「节点管理」/nodes?tab=relay 下）。
 // 运行状态与调度状态双列独立展示（不前端自推）；15 秒静默轮询，失败保留旧数据+顶部非阻塞错误。
 // 「下架接入」= scheduling_status=isolated：不再被选为接入 IP；故障节点仍展示，只是不参与选路。
-// 下架前若存在严格固定用户，后端返回 blocked_uids，前端提示先迁移，不做事务向导。
+// 下架前若存在任何固定分配用户（含允许回退的松散固定），后端返回 blocked_uids，前端提示先迁移，不做自动解绑。
 // 创建与轮换密码成功后，明文密码仅在响应返回一次，必须通过弹窗立即展示并提示保存，关闭后不可再查。
 
 import { useCallback, useEffect, useState } from 'react'
@@ -247,7 +247,7 @@ export function DataPlaneNodesPage() {
       title: restoring ? '上架接入' : '下架接入',
       description: restoring
         ? `将「${n.display_name}（${n.node_id}）」恢复为可参与选路（active），客户端可再次把它作为接入 IP。`
-        : `下架「${n.display_name}（${n.node_id}）」后，该节点不再被选为接入 IP；故障节点仍会展示，但不再参与调度。若存在严格固定到它的用户，系统会阻断并提示先迁移。`,
+        : `下架「${n.display_name}（${n.node_id}）」后，该节点不再被选为接入 IP；故障节点仍会展示，但不再参与调度。若存在固定分配到它的用户（含允许回退的松散固定），系统会阻断并提示先迁移。`,
       confirmLabel: restoring ? '上架接入' : '下架接入',
       danger: !restoring,
       onConfirm: async () => {
@@ -614,15 +614,15 @@ export function DataPlaneNodesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* 下架阻隔：严格固定用户需先迁移 */}
+      {/* 下架阻隔：所有固定分配用户需先迁移 */}
       <Dialog open={!!blockedUids} onOpenChange={(v) => !v && setBlockedUids(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>请先迁移严格固定用户</DialogTitle>
+            <DialogTitle>请先迁移固定分配用户</DialogTitle>
           </DialogHeader>
           <div className="space-y-2 py-2 text-sm">
             <p className="text-muted-foreground">
-              这些用户被严格固定在该中转节点（不允许回退），下架后将无法获得代理链接。请逐个修改其固定分配，完成后再执行下架。
+              这些用户被固定分配在该中转节点（包含允许回退的松散固定），下架不会自动解绑。请逐个修改其固定分配，完成后再执行下架。
             </p>
             <div className="max-h-48 space-y-1 overflow-y-auto rounded border p-2">
               {blockedUids?.map((uid) => (

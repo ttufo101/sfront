@@ -213,7 +213,7 @@ export interface UpdateDataPlaneNodeRequest {
 }
 export interface UpdateDataPlaneNodeResponse {
   success: boolean
-  blocked_uids?: string[] // 非空：被严格固定用户阻断，本次未落库，需先迁移这些用户
+  blocked_uids?: string[] // 非空：被固定分配用户（含允许回退的松散固定）阻断，本次未落库，需先迁移
 }
 export interface RotateDataPlaneNodePasswordRequest {
   node_id: string
@@ -305,7 +305,7 @@ export interface UnpublishAnnouncementResponse {
 // 对齐 admin.proto：上传在文件服务完成，Admin 仅保存版本号/构建号/发布说明并控制生效态。
 export interface AppVersionRelease {
   release_id: string
-  platform: string // android / ios / windows / mac
+  platform: string // android / windows / mac（iOS 已下线）
   latest_version: string // major.minor.patch
   build_number: string // uint64 十进制字符串，同平台严格递增
   minimum_version: string // 低于此版本强制升级
@@ -313,7 +313,8 @@ export interface AppVersionRelease {
   file_name: string
   package_size_bytes: string // uint64 十进制字符串
   package_sha256: string
-  package_type: string // apk / ipa / exe / dmg / pkg
+  package_type: string // apk / exe / dmg / pkg
+  /** 后端签发的安装包公开下载地址（OSS 公开桶），前端展示与下发只认这个字段。 */
   update_url: string
   update_title: string
   update_description: string
@@ -324,7 +325,7 @@ export interface AppVersionRelease {
   updated_at: string // int64 秒级字符串（JS_NUMBER）
 }
 export interface ListAppVersionsRequest {
-  platform?: string // android / ios / windows / mac；空表示全部
+  platform?: string // android / windows / mac；空表示全部
   include_history?: boolean // false 只查当前生效版本；true 含 disabled 与 superseded 历史
   page?: number // 第几页，从 1 开始；默认 1
   page_size?: number // 每页条数；默认 20，最大 100
@@ -401,10 +402,10 @@ export interface UpdateSharedPlanBenefitsConfigResponse {
 // （feedback.proto 的 Admin* 方法标注"供 Admin 服务内部调用，不通过 Gateway 开放"）。
 // 时间字段 created_at/updated_at/log_started_at/log_ended_at 标了 [jstype=JS_NUMBER]，按惯例用 string，
 // formatTimestamp 已兼容 string|number，后端发数字或字符串均可正确解析。
-// 对齐 feedback.proto FeedbackAttachment（后端经 file 服务校验后保存的可信附件元数据）。
-// proto 已加 url 字段（field 10，"公开图片地址"，客户端提交忽略、服务端详情填写）；但线上 fileupload
-// 的 feedback-files GET 仍要求管理员 Bearer token（无 token 返回 401），故前端不裸用 att.url，
-// 而是用 file_id 走相对路径 + 管理员 token 取 blob 渲染（见 AttachmentGallery / fileApi.fetchFeedbackImageBlob）。
+// 对齐 feedback.proto FeedbackAttachment（后端经文件服务校验后保存的可信附件元数据）。
+// url（field 10）由 GetFeedbackDetail 经 BatchGetFileAccessUrls 签发，是私有 OSS 桶的短期预签名地址；
+// 列表接口不签发、签发失败时为空。前端只用 url 直接渲染原图，过期则重新请求详情换新 URL，
+// 不再拼 /api/v1/feedback-files/{file_id}（HTTP 下载接口已删除）。
 export interface FeedbackAttachment {
   file_id: string
   file_name: string
@@ -415,7 +416,7 @@ export interface FeedbackAttachment {
   width: number
   height: number
   sort_order: number
-  url?: string // 可选：后端返回的可访问地址（预签名 URL 或 relay 地址）
+  url?: string // 短期 OSS 访问地址；仅详情页签发，为空或过期时前端展示占位并刷新
 }
 
 export interface AdminFeedbackTicket {
@@ -439,6 +440,8 @@ export interface AdminFeedbackTicket {
   size_bytes: string // uint64 十进制字符串
   sha256: string
   content_type: string
+  /** 诊断日志的短期 OSS 下载地址：由 GetFeedbackDetail 与图片附件一并签发；工单无日志、对象不存在或签发失败时省略，前端禁用下载按钮。 */
+  log_url?: string
   created_at: string // int64 字符串（JS_NUMBER）
   updated_at: string // int64 字符串（JS_NUMBER）
   attachments?: FeedbackAttachment[] // 反馈图片附件（最多 3 张）
@@ -696,18 +699,19 @@ export interface PublishProxyChangeResponse {
 }
 
 
-// ---- 服务器删除（admin 单事务：台账软删 + 依赖表硬删）----
-// 只允许删除已下架服务器：落地看 listing_status=delisted，中转看 scheduling_status=isolated。
-// 删除后进入「历史服务器」页，中转接入/落地出口 tab 不再出现，不可恢复。
+// ---- 服务器删除（admin 单事务：台账软删留档 + 活跃依赖硬删）----
+// 闸门：落地机名下 t_proxy_outlet 声明行数=0；中转 scheduling_status=isolated 且无任何固定分配用户。
+// 台账行不物理删除，只写 deleted_at，供「历史服务器」页展示；历史任务/部署记录/审计日志保留。
+// 中转接入与固定分配行在事务内硬删；落地出口声明由发布流程提前删净，删除事务不再触碰出口表。
 export interface DeleteNodeAssetRequest {
   node_id: string
 }
 export interface DeleteNodeAssetResponse {
   success: boolean
   node_type: string // relay / landing
-  deleted_outlets: number // 一并硬删的落地出口数
-  deleted_assignments: number // 一并清理的用户固定分配数
-  blocked_uids?: string[] // 非空：被严格固定用户阻断，本次未删除，需先迁移
+  deleted_outlets: number // 历史字段：落地删除前置已清空出口，恒为 0
+  deleted_assignments: number // 事务内清理的固定分配数（门禁要求先迁移，正常为 0）
+  blocked_uids?: string[] // 非空：被任何固定分配用户阻断，本次未删除，需先迁移
 }
 
 // ---- 集中映射 ----

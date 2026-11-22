@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useXrpcQuery } from '@/lib/xrpc/hooks'
 import { formatBytes, formatTimestamp, toNumberSafe } from '@/lib/format'
 import { AdminFeedbackTicket, type FeedbackAttachment } from '@/lib/xrpc/admin-contract'
 import { getFeedbackDetail, listFeedback, updateFeedbackStatus } from '@/features/feedback/api/feedback'
 import { AttachmentGallery, Lightbox } from '@/features/feedback/components/AttachmentGallery'
-import { getDiagnosticLogDownloadUrl } from '@/lib/upload/fileApi'
-import { getValidAccessToken } from '@/lib/auth/session'
-import { config } from '@/config'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -88,6 +86,7 @@ export function FeedbackPage() {
   const [statusDraft, setStatusDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [zoom, setZoom] = useState<FeedbackAttachment | null>(null)
+  const [refreshingLogUrl, setRefreshingLogUrl] = useState(false)
 
   const openDetail = async (id: string) => {
     setDetailLoading(true)
@@ -125,43 +124,36 @@ export function FeedbackPage() {
     [detail],
   )
 
-  const [downloading, setDownloading] = useState(false)
-  // 诊断日志是私有接口（/api/v1/log-files/{id}），必须带管理员 Bearer token；
-  // 新标签页 window.open 无法携带 JWT，故用 fetch + blob 触发本地下载。
-  const downloadLog = async () => {
-    if (!detail?.file_id) return
-    setDownloading(true)
+  // 附件 URL 是 GetFeedbackDetail 签发的短期地址，过期（403）时重新拉一次详情换新 URL。
+  // 列表接口不签发 URL，所以刷新只发生在已打开详情页的场景。
+  const refreshAttachment = async (fileId: string): Promise<FeedbackAttachment | null> => {
+    if (!detail) return null
     try {
-    const token = await getValidAccessToken()
-    // 诊断日志与反馈图片同为跨 owner 资源：fileupload 的 GET 要求 owner 匹配，
-    // 管理员取他人日志须带 X-Service-Token，由后端 serviceTokenBypassesOwner 跳过 owner 校验
-    // （对齐反馈图片的下载逻辑，否则非上传者下载会返回 404）。
-    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
-    if (config.fileServiceToken) headers['X-Service-Token'] = config.fileServiceToken
-    const res = await fetch(getDiagnosticLogDownloadUrl(detail.file_id), { headers })
-      if (!res.ok) {
-        toast.error(`下载失败（HTTP ${res.status}）`)
-        return
-      }
-      const blob = await res.blob()
-      const objectUrl = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = objectUrl
-      a.download = detail.file_name || detail.file_id
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(objectUrl)
-      toast.success('已开始下载')
+      const res = await getFeedbackDetail(detail.feedback_id)
+      setDetail(res.ticket)
+      const next = res.ticket.attachments?.find((a) => a.file_id === fileId) ?? null
+      // 灯箱持有的是独立 state，也要换成新附件，否则它会一直用过期 URL。
+      if (next && zoom?.file_id === fileId) setZoom(next)
+      return next
     } catch (e) {
-      // 网络层失败（fetch 直接 reject）：通常是证书未被浏览器信任、跨域被拦截或目标不可达。
-      // 给出可操作的提示，方便用户对照控制台 net::ERR_CERT / CORS 报错定位。
-      const msg = e instanceof TypeError
-        ? '下载失败：网络连接被阻止。请确认浏览器已信任 106.52.77.108 的自签名证书，或检查控制台是否有 net::ERR_CERT / CORS 报错'
-        : (e as Error).message || '下载失败'
-      toast.error(msg)
+      toast.error(`刷新附件访问地址失败：${(e as Error).message}`)
+      return null
+    }
+  }
+
+  // log_url 是短期预签名地址，过期或签发失败时重新拉一次详情即可换新。
+  const refreshLogUrl = async () => {
+    if (!detail) return
+    setRefreshingLogUrl(true)
+    try {
+      const res = await getFeedbackDetail(detail.feedback_id)
+      setDetail(res.ticket)
+      if (res.ticket.log_url) toast.success('日志访问地址已刷新')
+      else toast.info('该工单仍无可用的日志访问地址')
+    } catch (e) {
+      toast.error(`刷新日志访问地址失败：${(e as Error).message}`)
     } finally {
-      setDownloading(false)
+      setRefreshingLogUrl(false)
     }
   }
 
@@ -303,19 +295,58 @@ export function FeedbackPage() {
 
               {hasLogFile && (
                 <div className="space-y-1 rounded-lg border p-3 text-sm">
-                  <p className="font-medium">诊断日志文件</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-medium">诊断日志文件</p>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={refreshingLogUrl}
+                      onClick={() => void refreshLogUrl()}
+                      title="重新签发短期访问地址"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${refreshingLogUrl ? 'animate-spin' : ''}`} />
+                      刷新地址
+                    </Button>
+                  </div>
                   <p className="truncate text-muted-foreground">{detail.file_name}</p>
                   <p className="text-xs text-muted-foreground">
                     {formatBytes(detail.size_bytes)} · {detail.content_type || '未知类型'}
                   </p>
                   <p className="break-all font-mono text-xs text-muted-foreground">SHA256: {detail.sha256 || '-'}</p>
-                  <Button variant="outline" size="sm" className="mt-1" onClick={downloadLog} disabled={downloading}>
-                    {downloading ? '下载中…' : '下载日志'}
-                  </Button>
+                  {detail.log_url ? (
+                    <Button asChild variant="outline" size="sm" className="mt-1">
+                      <a href={detail.log_url} download={detail.file_name || detail.file_id} target="_blank" rel="noreferrer">
+                        下载日志
+                      </a>
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-1"
+                      disabled
+                      title="访问地址签发失败或对象不存在，可点「刷新地址」重试"
+                    >
+                      下载日志（暂无地址）
+                    </Button>
+                  )}
                 </div>
               )}
 
-              <AttachmentGallery attachments={detail.attachments} onZoom={setZoom} />
+              {!hasLogFile && detail?.ticket_type === 'diagnostic' && (
+                <div className="rounded-lg border border-dashed p-3 text-sm">
+                  <p className="font-medium">诊断日志不可用</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    该工单未关联日志附件（历史数据或上传未完成），无法签发下载地址。新提交的诊断日志不受影响。
+                  </p>
+                </div>
+              )}
+
+              <AttachmentGallery
+                attachments={detail.attachments}
+                onZoom={setZoom}
+                onRefresh={refreshAttachment}
+              />
 
               <div className="space-y-2 border-t pt-4">
                 <Label>处理状态</Label>
@@ -341,7 +372,7 @@ export function FeedbackPage() {
         </DialogContent>
       </Dialog>
 
-      <Lightbox att={zoom} onClose={() => setZoom(null)} />
+      <Lightbox att={zoom} onClose={() => setZoom(null)} onRefresh={refreshAttachment} />
     </div>
   )
 }

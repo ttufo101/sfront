@@ -1,6 +1,6 @@
 // 历史服务器 tab（/nodes?tab=history）：只列出台账里已软删除的服务器，只读、不可恢复。
-// 删除是「下架」之后的第二步：台账保留 deleted_at 供追溯，中转节点 / 落地出口行已被硬删，
-// 因此这些机器不会再出现在中转接入、落地出口或服务器台账 tab 中。
+// 删除是软删：台账行保留 deleted_at 供追溯，中转接入与固定分配行已被硬删、出口声明在发布阶段已删净，
+// 因此这些机器不会再出现在中转接入、落地出口或服务器台账 tab 中；历史任务与审计记录仍保留。
 
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
@@ -40,7 +40,7 @@ export function HistoryServersPage() {
     <div className="space-y-4">
       <PageHeader
         title="历史服务器"
-        description="已删除的服务器主数据留档，只读且不可恢复；其出口与接入记录已一并移除。"
+        description="已删除的服务器主数据留档，只读且不可恢复；活跃依赖已清理，历史任务与审计记录仍保留。"
         actions={
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className="h-4 w-4" />
@@ -60,7 +60,7 @@ export function HistoryServersPage() {
           {loading ? (
             <StateBlock title="正在加载历史服务器" />
           ) : rows.length === 0 ? (
-            <StateBlock title="暂无已删除服务器" description="在「服务器台账」中先下架再删除的机器会出现在这里。" />
+            <StateBlock title="暂无已删除服务器" description="在「服务器台账」中先清理依赖再删除的机器会出现在这里。" />
           ) : (
             <div className="overflow-x-auto">
               <Table>
@@ -70,7 +70,6 @@ export function HistoryServersPage() {
                     <TableHead>名称</TableHead>
                     <TableHead>类型</TableHead>
                     <TableHead>公网 IP</TableHead>
-                    <TableHead>删除时状态</TableHead>
                     <TableHead>删除时间</TableHead>
                     <TableHead>状态</TableHead>
                   </TableRow>
@@ -85,9 +84,6 @@ export function HistoryServersPage() {
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
                         {n.public_ip || n.private_ip || '-'}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {n.node_type === 'relay' ? '已下架接入' : n.listing_status === 'listed' ? '已上架' : '已下架'}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">{n.deleted_at}</TableCell>
                       <TableCell>
