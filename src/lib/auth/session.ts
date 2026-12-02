@@ -13,15 +13,50 @@ export interface SessionTokens {
 
 const KEY = 'starland.admin.session'
 
+// ---- 会话变更订阅 ----
+// 为什么需要：会话可能在「非登录动作」里被清掉（refresh token 被服务端吊销 → 刷新失败），
+// 此时 React 里的 AuthProvider 状态仍是旧的，RequireAuth 不会跳登录页，
+// 页面就停在原地反复发空 token 请求，最终显示“加载失败：token is missing”。
+// 这里让 AuthProvider 订阅 save/clear，任意来源的会话变化都能立刻反映到路由上。
+type SessionListener = (session: SessionTokens | null) => void
+
+const listeners = new Set<SessionListener>()
+
+/** 订阅会话变化；返回取消订阅函数。 */
+export function subscribeSession(fn: SessionListener): () => void {
+  listeners.add(fn)
+  return () => {
+    listeners.delete(fn)
+  }
+}
+
+function emit(session: SessionTokens | null): void {
+  listeners.forEach((fn) => {
+    try {
+      fn(session)
+    } catch {
+      // 单个订阅者异常不能影响其它订阅者（也不该影响写入本身）
+    }
+  })
+}
+
 export function saveSession(s: SessionTokens): void {
   localStorage.setItem(KEY, JSON.stringify(s))
+  emit(s)
 }
 
 export function getSession(): SessionTokens | null {
   const raw = localStorage.getItem(KEY)
   if (!raw) return null
   try {
-    return JSON.parse(raw) as SessionTokens
+    const s = JSON.parse(raw) as SessionTokens
+    // 空 token 会话一律视为未登录。老版本曾把「设备数超限、后端未签发 token」的登录响应
+    // 存成会话，留在浏览器里会让外壳渲染出来但所有请求 401，这里直接清掉。
+    if (!s || typeof s.accessToken !== 'string' || !s.accessToken) {
+      localStorage.removeItem(KEY)
+      return null
+    }
+    return s
   } catch {
     return null
   }
@@ -29,6 +64,7 @@ export function getSession(): SessionTokens | null {
 
 export function clearSession(): void {
   localStorage.removeItem(KEY)
+  emit(null)
 }
 
 export function getAccessToken(): string | null {

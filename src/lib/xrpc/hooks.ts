@@ -32,6 +32,7 @@ export function useXrpcQuery<K extends AdminMethod>(
       .then((data) => setState({ data, loading: false, error: null }))
       .catch((e: XrpcError) => {
         if (e.code === -2) return // 取消/卸载，忽略
+        if (e.kind === 'auth') return // 登录态失效已触发跳登录页，不必再渲染成业务错误
         setState({ data: null, loading: false, error: e })
       })
     return () => ctrl.abort()

@@ -22,7 +22,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { computeSha256, uuidV4 } from '@/lib/upload/sha256'
-import { AppReleaseUploadResult, FileUploadError, uploadAppRelease } from '@/lib/upload/fileApi'
+import {
+  AppReleaseUploadResult,
+  FileUploadError,
+  UploadTiming,
+  uploadAppRelease,
+} from '@/lib/upload/fileApi'
 import { publishAppVersion } from '@/features/releases/api/releases'
 import { XrpcError } from '@/lib/xrpc/types'
 import { formatBytes } from '@/lib/format'
@@ -32,6 +37,17 @@ const PLATFORM_PACKAGE: Record<string, string[]> = {
   android: ['apk'],
   windows: ['exe'],
   mac: ['dmg', 'pkg'],
+}
+
+/**
+ * 把上传阶段计时格式化成一句可读说明。
+ * 大包上传时「浏览器上行」和「服务端处理（落 OSS）」耗时差异很大，分开显示才能判断慢在哪一段。
+ */
+function describeTiming(timing: UploadTiming | null): string | undefined {
+  if (!timing || timing.bodySentAt === null) return undefined
+  const upSec = (timing.bodySentAt - timing.startedAt) / 1000
+  const srvSec = (timing.respondedAt - timing.bodySentAt) / 1000
+  return `浏览器上行 ${upSec.toFixed(1)}s · 服务端处理 ${srvSec.toFixed(1)}s`
 }
 
 function getPackageType(fileName: string): string {
@@ -115,21 +131,32 @@ export function ReleaseUploadPage() {
     }
     setUploading(true)
     setProgress(0)
+    // 用对象容器承接回调里的计时结果：setState 是异步的，await 之后读不到最新值
+    const timingBox: { value: UploadTiming | null } = { value: null }
     try {
       // 文件服务按 idempotencyKey 去重：同一文件重复点击上传不会生成重复对象。
       const upload = await uploadAppRelease(file, {
         platform,
         packageType: actualPackageType,
         idempotencyKey,
+        // 选文件时已算过 SHA-256，直接复用，避免对几十 MB 的包再哈希一遍
+        sha256,
         onProgress: setProgress,
+        onTiming: (t) => {
+          timingBox.value = t
+        },
       })
       setUploadResult(upload)
       setUploaded(true)
-      toast.success('安装包上传完成，可点击下方「发布版本」')
+      const timingDesc = describeTiming(timingBox.value)
+      toast.success('安装包上传完成，可点击下方「发布版本」', {
+        description: timingDesc,
+      })
     } catch (err) {
-      // 上传失败：保持未上传态，允许重试。
+      // 上传失败：保持未上传态，允许重试；进度条一并清掉，避免残留半截进度
       setUploaded(false)
       setUploadResult(null)
+      setProgress(null)
       if (err instanceof FileUploadError) {
         // 联调诊断：把 HTTP 状态码 / 请求 URL / 后端原始响应全打到 toast，便于贴给后端
         const parts: string[] = [`code=${err.code}`]
@@ -211,6 +238,17 @@ export function ReleaseUploadPage() {
     }
   }
 
+  // 请求体发完后浏览器只剩「等服务端响应」（落 OSS 通常还要数十秒），
+  // 这里单独给一个状态文案，避免用户以为卡住却只看到「上传中…」。
+  const bodySent = uploading && progress !== null && progress >= 100
+  const uploadButtonLabel = uploading
+    ? bodySent
+      ? '处理中…'
+      : '上传中…'
+    : uploaded
+      ? '已上传'
+      : '上传安装包'
+
   return (
     <>
       <PageHeader
@@ -255,7 +293,7 @@ export function ReleaseUploadPage() {
                 onClick={onUpload}
                 disabled={!file || uploading || uploaded || publishing}
               >
-                {uploading ? '上传中…' : uploaded ? '已上传' : '上传安装包'}
+                {uploadButtonLabel}
               </Button>
             </div>
             {file && (
@@ -266,9 +304,21 @@ export function ReleaseUploadPage() {
                 <div className="break-all">幂等键：{idempotencyKey}</div>
               </div>
             )}
-            {progress !== null && progress < 100 && (
-              <div className="h-2 w-full overflow-hidden rounded bg-muted">
-                <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+            {/* 进度条在「已发送完毕、等服务端响应」期间保持 100% 并给出说明，
+                不能像以前那样一到 100% 就隐藏——那会让用户看到进度条消失却仍在等待。 */}
+            {progress !== null && !uploaded && (
+              <div className="space-y-1">
+                <div className="h-2 w-full overflow-hidden rounded bg-muted">
+                  <div
+                    className={`h-full bg-primary transition-all ${bodySent ? 'animate-pulse' : ''}`}
+                    style={{ width: `${progress}%` }}
+                  />
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {bodySent
+                    ? '文件已发送完毕，正在等待服务端校验并写入存储（大包通常需要 1 分钟左右）…'
+                    : `上传中 ${progress}%`}
+                </div>
               </div>
             )}
             {uploaded && (

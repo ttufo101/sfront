@@ -7,6 +7,7 @@ import { Loader2 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { useNow } from '@/lib/hooks/useNow'
 import {
   Dialog,
   DialogContent,
@@ -24,16 +25,64 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { getDeployBatch, retryDeployItem } from '../api/apps'
-import type { DeployBatch } from '@/lib/xrpc/deployer-contract'
+import type { DeployBatch, DeployItem } from '@/lib/xrpc/deployer-contract'
 import {
   BATCH_STATUS_LABEL,
   MODE_LABEL,
+  STAGE_LABEL,
+  STAGE_ORDER,
+  STAGE_STALE_MS,
   TASK_STATUS_LABEL,
+  batchProgress,
+  formatDuration,
   formatShortTime,
   isBatchTerminal,
+  parseTime,
+  stageIndex,
   taskTone,
 } from '../lib/model'
 import { XrpcError } from '@/lib/xrpc/types'
+
+/**
+ * 单机阶段条：8 格对应后端 8 个阶段，点亮到当前阶段。
+ * 只有 upload 有真实百分比；其余阶段只报「在哪一步、待了多久」，
+ * 不编造平滑进度——假的百分比比没有更让人焦虑。
+ */
+function StageCell({ it, now }: { it: DeployItem; now: number }) {
+  const idx = stageIndex(it.stage)
+  const running = it.status === 'running'
+  const failed = it.status === 'failed'
+  const pct = typeof it.progress_pct === 'number' ? it.progress_pct : -1
+  const age = running ? now - parseTime(it.stage_at) : 0
+  const stale = age > STAGE_STALE_MS
+  return (
+    <div className="min-w-[160px] space-y-1">
+      <div className="flex items-center gap-0.5">
+        {STAGE_ORDER.map((s, i) => (
+          <span
+            key={s}
+            title={STAGE_LABEL[s]}
+            className={`h-1 flex-1 rounded-full ${
+              i < idx || (idx === i && !running && !failed)
+                ? 'bg-primary'
+                : idx === i && failed
+                  ? 'bg-destructive'
+                  : idx === i
+                    ? 'bg-primary/50'
+                    : 'bg-muted'
+            }`}
+          />
+        ))}
+      </div>
+      <div className={`text-[11px] ${stale ? 'text-destructive' : 'text-muted-foreground'}`}>
+        {it.stage ? STAGE_LABEL[it.stage] ?? it.stage : it.status === 'queued' ? '等待中' : '—'}
+        {it.stage === 'upload' && pct >= 0 && ` ${pct}%`}
+        {running && age > 0 && ` · 已 ${formatDuration(age)}`}
+        {stale && ' · 疑似卡住'}
+      </div>
+    </div>
+  )
+}
 
 interface Props {
   batchId: string
@@ -45,6 +94,18 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
   const [batch, setBatch] = useState<DeployBatch | null>(null)
   const [loading, setLoading] = useState(true)
   const [retrying, setRetrying] = useState<string | null>(null)
+  // 只有还有未终态的项时才走本地时钟，终态批次不空转。
+  const active = !!batch && !isBatchTerminal(batch.status)
+  const now = useNow(1000, active)
+  const progress = batchProgress(batch)
+
+  /** 单台耗时：已结束用 finished-started，运行中用本地时钟递增（不需要额外请求）。 */
+  const elapsedOf = (it: DeployItem): string => {
+    const start = parseTime(it.started_at)
+    if (!start) return it.status === 'queued' ? '排队中' : '—'
+    const end = parseTime(it.finished_at)
+    return formatDuration((end || now) - start)
+  }
 
   const load = () => {
     getDeployBatch(batchId)
@@ -91,6 +152,32 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
           </DialogDescription>
         </DialogHeader>
 
+        {batch && (
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="text-muted-foreground">批次进度</span>
+              <span className="font-mono tabular-nums">
+                {progress.done}/{progress.total} 台 · {progress.pct}%
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={`h-full rounded-full transition-[width] duration-500 ${
+                  progress.done > 0 && (batch.failed ?? 0) > 0 ? 'bg-destructive' : 'bg-primary'
+                }`}
+                style={{ width: `${progress.pct}%` }}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {!active
+                ? '批次已结束，明细保留用于重试与回滚判断。'
+                : progress.etaMs > 0
+                  ? `按已完成 ${progress.done} 台的平均耗时 ${formatDuration(progress.avgMs)} 估算，还需约 ${formatDuration(progress.etaMs)}（并发 ${batch.concurrency || 1}）`
+                  : '首台完成后开始估算剩余时间；单台约需 1~5 分钟，取决于制品大小。'}
+            </p>
+          </div>
+        )}
+
         {loading ? (
           <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 加载中…
@@ -103,6 +190,8 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
                   <TableHead>服务器 IP</TableHead>
                   <TableHead>从 → 到</TableHead>
                   <TableHead>状态</TableHead>
+                  <TableHead>阶段</TableHead>
+                  <TableHead>耗时</TableHead>
                   <TableHead>健康检查</TableHead>
                   <TableHead>错误 / 日志</TableHead>
                   <TableHead>时间</TableHead>
@@ -112,7 +201,7 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
               <TableBody>
                 {(batch?.items ?? []).length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={9} className="py-8 text-center text-sm text-muted-foreground">
                       暂无节点明细
                     </TableCell>
                   </TableRow>
@@ -125,6 +214,12 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
                       <Badge variant={taskTone(it.status)}>
                         {TASK_STATUS_LABEL[it.status] ?? it.status}
                       </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <StageCell it={it} now={now} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                      {elapsedOf(it)}
                     </TableCell>
                     <TableCell className="text-xs">{it.health_result || '—'}</TableCell>
                     <TableCell className="max-w-xs whitespace-pre-wrap break-all text-xs text-muted-foreground">

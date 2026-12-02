@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Loader2, RefreshCw, Plus, Trash2, Eye, Rocket, Settings2 } from 'lucide-react'
+import { Loader2, RefreshCw, Plus, Trash2, Eye, Rocket, Settings2, Pencil, Check, X, Network } from 'lucide-react'
 import { XrpcError } from '@/lib/xrpc/types'
 import type {
   ListProxyOutletsResponse,
@@ -51,10 +51,14 @@ const landingLabel = (n: { node_id: string; public_ip: string }) => n.public_ip 
 
 type BatchState = { status: string; total: number; succeeded: number; failed: number; health: string }
 
+// 草稿行使用稳定的本地 key（端口是主键但作为 React key 会在行排序时重挂载），
+// 发送前由 toSpecs 统一剥离，不进入 RPC 请求。
+type DraftOutlet = ProxyOutletSpec & { _key: string }
+
 export function ProxyOutletsPage() {
   const [data, setData] = useState<ListProxyOutletsResponse | null>(null)
   const [runtime, setRuntime] = useState<ProxyRuntimeConfig | null>(null)
-  const [draft, setDraft] = useState<ProxyOutletSpec[]>([])
+  const [draft, setDraft] = useState<DraftOutlet[]>([])
   const [loading, setLoading] = useState(true)
   const [banner, setBanner] = useState<string | null>(null)
   const [preview, setPreview] = useState<PreviewProxyChangeResponse | null>(null)
@@ -66,6 +70,14 @@ export function ProxyOutletsPage() {
   const [batches, setBatches] = useState<ProxyBatch[]>([])
   const [batchStates, setBatchStates] = useState<Record<string, BatchState>>({})
   const [runtimeOpen, setRuntimeOpen] = useState(false)
+  // 有未发布改动时，刷新会丢掉整个草稿（含改名/新增/删除），必须先确认。
+  const [refreshConfirmOpen, setRefreshConfirmOpen] = useState(false)
+  // 行内编辑：默认整行只读，点「编辑」才进入表单态。编辑过程走独立临时表单，
+  // 不直接改 draft，取消时天然无损、也不会让「有未发布改动」徽标提前变红。
+  const [editingKey, setEditingKey] = useState<string | null>(null)
+  const [editForm, setEditForm] = useState<{
+    node_id: string; region: string; sni: string; listing_status: string
+  } | null>(null)
 
   // 新增出口的本地表单
   const [newPort, setNewPort] = useState('')
@@ -83,8 +95,11 @@ export function ProxyOutletsPage() {
         (list.outlets ?? []).map((o) => ({
           port: o.port, node_id: o.node_id, region: o.region,
           sni: o.sni, listing_status: o.listing_status,
+          _key: genId(),
         })),
       )
+      setEditingKey(null)
+      setEditForm(null)
       setNewNode(list.landing_nodes?.[0]?.node_id ?? '')
       setBanner(null)
     } catch (e) {
@@ -132,14 +147,29 @@ export function ProxyOutletsPage() {
     return () => window.clearInterval(timer)
   }, [batches, batchStates])
 
+  // 按 port 归一化后比较：草稿新增行追加在尾部、删行后顺序也会变，
+  // 直接用顺序敏感的序列化比较会把「仅顺序不同」误判成有改动。
   const dirty = useMemo(() => {
     if (!data) return false
-    const base = (data.outlets ?? []).map((o) => ({
-      port: o.port, node_id: o.node_id, region: o.region,
-      sni: o.sni, listing_status: o.listing_status,
-    }))
-    return JSON.stringify(base) !== JSON.stringify(draft)
+    const norm = (rows: ProxyOutletSpec[]) =>
+      [...rows]
+        .map((o) => `${o.port}|${o.node_id}|${o.region}|${o.sni}|${o.listing_status}`)
+        .sort()
+    return norm(data.outlets ?? []).join('\n') !== norm(draft).join('\n')
   }, [data, draft])
+
+  // 草稿相对线上声明的增删统计：删行不会立即落库，必须让「待删除」在页面上可见，
+  // 否则用户会以为点垃圾桶就已经删掉了（这正是 26020 JP:japan 反复「复活」的原因）。
+  const basePorts = useMemo(() => new Set((data?.outlets ?? []).map((o) => o.port)), [data])
+  const draftPorts = useMemo(() => new Set(draft.map((o) => o.port)), [draft])
+  const removedPorts = useMemo(
+    () => [...basePorts].filter((p) => !draftPorts.has(p)).sort((a, b) => a - b),
+    [basePorts, draftPorts],
+  )
+  const addedCount = useMemo(
+    () => draft.filter((o) => !basePorts.has(o.port)).length,
+    [draft, basePorts],
+  )
 
   const pool = useMemo(() => {
     if (!data) return [] as number[]
@@ -163,7 +193,26 @@ export function ProxyOutletsPage() {
   }, [data, draft])
 
   const usedPorts = useMemo(() => new Set(draft.map((o) => o.port)), [draft])
+
+  // 台账被软删后，历史声明可能仍指向该节点。把这类 node_id 兜底补进下拉并标注，
+  // 否则 Select 匹配不到 item 会显示为空白，看起来像数据丢了。
+  const nodeOptions = useMemo(() => {
+    const list = [...(data?.landing_nodes ?? [])]
+    const known = new Set(list.map((n) => n.node_id))
+    for (const o of draft) {
+      if (o.node_id && !known.has(o.node_id)) {
+        list.push({ node_id: o.node_id, public_ip: '台账已删除', display_name: o.node_id })
+        known.add(o.node_id)
+      }
+    }
+    return list
+  }, [data, draft])
   const freePorts = useMemo(() => pool.filter((p) => !usedPorts.has(p)), [pool, usedPorts])
+
+  // 端口输入框默认带出当前最小空闲接入端口：少一次心算，也避免和已声明端口撞号。
+  useEffect(() => {
+    if (!newPort && freePorts.length > 0) setNewPort(String(freePorts[0]))
+  }, [freePorts, newPort])
   const allTerminal = batches.length > 0 && batches.every((b) => {
     const s = batchStates[b.batch_id]?.status
     return s && s !== 'running' && s !== 'queued'
@@ -172,8 +221,49 @@ export function ProxyOutletsPage() {
     (b) => batchStates[b.batch_id]?.status === 'succeeded' && batchStates[b.batch_id]?.health === 'passed',
   )
 
-  const updateRow = (port: number, patch: Partial<ProxyOutletSpec>) =>
-    setDraft((rows) => rows.map((r) => (r.port === port ? { ...r, ...patch } : r)))
+  const updateRow = (key: string, patch: Partial<ProxyOutletSpec>) =>
+    setDraft((rows) => rows.map((r) => (r._key === key ? { ...r, ...patch } : r)))
+
+  const nodeIpOf = (nodeId: string) =>
+    nodeOptions.find((n) => n.node_id === nodeId)?.public_ip || nodeId
+
+  const startEdit = (o: DraftOutlet) => {
+    setEditingKey(o._key)
+    setEditForm({ node_id: o.node_id, region: o.region, sni: o.sni, listing_status: o.listing_status })
+  }
+
+  const cancelEdit = () => {
+    setEditingKey(null)
+    setEditForm(null)
+  }
+
+  // 保存只写回本地草稿：先校验必填，再落到 draft，仍要「预览变更」→「确认发布」才写库。
+  const saveEdit = (o: DraftOutlet) => {
+    if (!editForm) return
+    if (!editForm.region.trim()) return toast.error('展示名不能为空（客户端节点名）')
+    if (!editForm.sni.trim()) return toast.error('SNI 不能为空')
+    if (!editForm.node_id) return toast.error('请选择落地机')
+    updateRow(o._key, {
+      node_id: editForm.node_id,
+      region: editForm.region.trim(),
+      sni: editForm.sni.trim(),
+      listing_status: editForm.listing_status,
+    })
+    cancelEdit()
+  }
+
+  // 删除是草稿动作，不落库：必须显式告知「还要预览 + 发布」，并且已上架的出口要额外提示影响。
+  // 端口从声明里删掉后，中转该端口会渲染成 REJECT，所以发布时会创建一个纯配置批次。
+  const removeRow = (o: DraftOutlet) => {
+    setDraft((rows) => rows.filter((r) => r._key !== o._key))
+    toast.info(`端口 ${o.port}（${o.region}）已从草稿移除`, {
+      description:
+        o.listing_status === 'listed'
+          ? '它当前是「已上架」，发布前客户端仍在用这条链路。需点「预览变更」→「确认发布」才会真正删除；直接刷新会还原。'
+          : '需点「预览变更」→「确认发布」才会真正删除；直接刷新会还原。',
+      duration: 8000,
+    })
+  }
 
   const addOutlet = () => {
     const port = Number(newPort)
@@ -181,8 +271,13 @@ export function ProxyOutletsPage() {
       toast.error(`端口必须在 ${data?.pool_start}-${data?.pool_end} 内`)
       return
     }
-    if (usedPorts.has(port)) {
-      toast.error(`端口 ${port} 已被占用`)
+    const holder = draft.find((o) => o.port === port)
+    if (holder) {
+      toast.error(`接入端口 ${port} 已被「${holder.region}」占用`, {
+        description:
+          '接入端口在整条链路上全局唯一：中转侧每个端口只能有一条 IN-PORT 路由指向一台落地机。要给另一台落地机建链路，请换一个接入端口；落地侧端口由「运行参数」统一固定，不需要在这里填。',
+        duration: 9000,
+      })
       return
     }
     if (!newNode) return toast.error('请选择归属落地机')
@@ -190,18 +285,29 @@ export function ProxyOutletsPage() {
     if (!newSni.trim()) return toast.error('请填写 SNI')
     setDraft((rows) => [
       ...rows,
-      { port, node_id: newNode, region: newRegion.trim(), sni: newSni.trim(), listing_status: 'delisted' },
+      { port, node_id: newNode, region: newRegion.trim(), sni: newSni.trim(), listing_status: 'delisted', _key: genId() },
     ])
     setNewPort('')
     setNewRegion('')
     setNewSni('')
   }
 
+  // 发往后端前剥掉本地 _key：protojson 遇到未知字段会报错。
+  const toSpecs = (): ProxyOutletSpec[] =>
+    draft.map((r) => ({
+      port: r.port, node_id: r.node_id, region: r.region,
+      sni: r.sni, listing_status: r.listing_status,
+    }))
+
   const doPreview = async () => {
+    if (editingKey) {
+      toast.error('有正在编辑的行，请先「保存」或「取消」')
+      return
+    }
     setPreviewing(true)
     setPreview(null)
     try {
-      const res = await previewProxyChange({ outlets: draft })
+      const res = await previewProxyChange({ outlets: toSpecs() })
       setPreview(res)
       setPreviewOpen(true)
       if (!res.ok) toast.error(res.errors?.[0] || 'dry-run 未通过')
@@ -218,7 +324,7 @@ export function ProxyOutletsPage() {
     setPublishing(true)
     try {
       const res = await publishProxyChange({
-        outlets: draft,
+        outlets: toSpecs(),
         expected_digest: preview.digest,
         change_note: changeNote.trim(),
         client_request_id: genId(),
@@ -277,13 +383,18 @@ export function ProxyOutletsPage() {
     <div className="space-y-4">
       <PageHeader
         title="落地出口"
-        description="端口即出口。编辑只改本地草稿；预览通过 dry-run 后才可确认发布。中转→落地固定复用 26019，未分配端口自动 REJECT，防火墙请人工维护。"
+        description="一个接入端口就是一条「客户端 → 中转 → 落地」链路。接入端口全局唯一，落地端口全局固定；编辑只改本地草稿，预览 dry-run 通过后才可确认发布。"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => setRuntimeOpen(true)} disabled={!runtime}>
               <Settings2 className="h-4 w-4" /> 运行参数
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => (dirty ? setRefreshConfirmOpen(true) : void load())}
+              disabled={loading}
+            >
               <RefreshCw className="h-4 w-4" /> 刷新
             </Button>
           </>
@@ -294,6 +405,12 @@ export function ProxyOutletsPage() {
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{banner}</div>
       )}
 
+      <PortPlaneGuide
+        poolStart={data?.pool_start ?? 0}
+        poolEnd={data?.pool_end ?? 0}
+        landingPort={data?.landing_port ?? 0}
+      />
+
       <Card>
         <CardContent className="space-y-3 pt-4">
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -301,11 +418,23 @@ export function ProxyOutletsPage() {
             <Badge variant="outline">已声明 {draft.length}</Badge>
             <Badge variant="outline">空闲 {freePorts.length}</Badge>
             <Badge variant={dirty ? 'warning' : 'secondary'}>{dirty ? '有未发布改动' : '与线上一致'}</Badge>
+            {removedPorts.length > 0 && (
+              <Badge variant="destructive">待删除 {removedPorts.length}</Badge>
+            )}
+            {addedCount > 0 && <Badge variant="warning">待新增 {addedCount}</Badge>}
             <span className="text-xs text-muted-foreground">落地固定端口 {data?.landing_port} · 明文口令不回传</span>
           </div>
+          {removedPorts.length > 0 && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+              草稿里已移除端口 {removedPorts.join('、')}，但<strong>尚未发布</strong>——线上声明仍在，刷新或离开页面会还原。
+              需点「预览变更」并「确认发布」才会真正删除；发布后这些端口在中转侧会渲染为 REJECT，并创建一个纯配置批次。
+            </div>
+          )}
           <div className="flex flex-wrap items-end gap-2 border-t pt-3">
             <div className="w-[110px] space-y-1">
-              <Label className="text-xs">端口</Label>
+              <Label className="text-xs" title="客户端实际连接的端口，必须在端口池内且全局唯一">
+                接入端口
+              </Label>
               <Input className="h-8" placeholder={String(freePorts[0] ?? '')} value={newPort} onChange={(e) => setNewPort(e.target.value)} />
             </div>
             <div className="w-[210px] space-y-1">
@@ -337,9 +466,14 @@ export function ProxyOutletsPage() {
               {previewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
               预览变更（dry-run + diff）
             </Button>
-            <Button variant="outline" onClick={() => { setDraft((data?.outlets ?? []).map((o) => ({
-              port: o.port, node_id: o.node_id, region: o.region, sni: o.sni, listing_status: o.listing_status,
-            }))) }} disabled={!dirty}>
+            <Button variant="outline" onClick={() => {
+              setDraft((data?.outlets ?? []).map((o) => ({
+                port: o.port, node_id: o.node_id, region: o.region, sni: o.sni, listing_status: o.listing_status,
+                _key: genId(),
+              })))
+              setEditingKey(null)
+              setEditForm(null)
+            }} disabled={!dirty}>
               放弃草稿
             </Button>
             <span className="text-xs text-muted-foreground">
@@ -352,7 +486,11 @@ export function ProxyOutletsPage() {
       <Card>
         <CardContent className="p-0">
           <div className="border-b px-4 py-2 text-xs text-muted-foreground">
-            已上架出口的展示名可直接编辑：改名只影响客户端节点名，不需重新上架、不会下发配置批次，发布后新订阅立即生效。归属落地机统一显示公网 IP，完整节点 ID 可悬停下拉项查看。
+            默认整行只读，点行内<strong>「编辑」</strong>修改展示名 / 落地机 / SNI / 状态，「保存」后写入<strong>本地草稿</strong>。
+            <strong>接入端口</strong>是客户端连中转时用的链路编号，全局唯一，改它等价于删一条再建一条；
+            <strong>落地端口</strong>是中转连落地机时用的端口，由「运行参数」全局固定（当前 {data?.landing_port ?? '—'}），
+            所有落地机共用同一个值，<strong>不随单条出口变化，也永远不会冲突</strong>。
+            草稿必须点「预览变更」→「确认发布」才写库；只改展示名 / SNI / 状态不会创建配置批次，改<strong>落地机</strong>会重渲染中转并创建批次。
           </div>
           {loading ? (
             <StateBlock title="正在加载出口声明" />
@@ -360,63 +498,131 @@ export function ProxyOutletsPage() {
             <StateBlock title="暂无出口声明" description="从端口池里新增一个出口开始。" />
           ) : (
             <div className="overflow-x-auto">
-              <Table className="table-fixed min-w-[1000px]">
+              <Table className="table-fixed min-w-[1090px]">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[80px]">端口</TableHead>
+                    <TableHead className="w-[90px]">接入端口</TableHead>
+                    <TableHead className="w-[90px]">落地端口</TableHead>
                     <TableHead className="w-[230px]">展示名（客户端节点名）</TableHead>
                     <TableHead className="w-[190px]">落地机 IP</TableHead>
                     <TableHead className="w-[250px]">SNI</TableHead>
-                    <TableHead className="w-[80px]">状态</TableHead>
-                    <TableHead className="w-[170px]">操作</TableHead>
+                    <TableHead className="w-[110px]">状态</TableHead>
+                    <TableHead className="w-[200px]">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {[...draft].sort((a, b) => a.port - b.port).map((o) => (
-                    <TableRow key={o.port}>
-                      <TableCell className="font-mono text-xs font-medium">{o.port}</TableCell>
-                      <TableCell>
-                        <Input
-                          className="h-8 w-full"
-                          value={o.region}
-                          title={o.listing_status === 'listed'
-                            ? '已上架出口可直接改名：只影响客户端节点名，不需重新上架、不会下发配置批次'
-                            : '客户端订阅里显示的节点名'}
-                          onChange={(e) => updateRow(o.port, { region: e.target.value })}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Select value={o.node_id} onValueChange={(v) => updateRow(o.port, { node_id: v })}>
-                          <SelectTrigger className="h-8 w-[170px]"><SelectValue className="min-w-0 truncate" /></SelectTrigger>
-                          <SelectContent>
-                            {(data?.landing_nodes ?? []).map((n) => (
-                              <SelectItem key={n.node_id} value={n.node_id} title={`${n.node_id} · ${n.public_ip}`}>
-                                {landingLabel(n)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </TableCell>
-                      <TableCell>
-                        <Input className="h-8" value={o.sni} onChange={(e) => updateRow(o.port, { sni: e.target.value })} />
-                      </TableCell>
-                      <TableCell>
-                        <Badge className="whitespace-nowrap" variant={o.listing_status === 'listed' ? 'success' : 'secondary'}>
-                          {o.listing_status === 'listed' ? '已上架' : '已下架'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex gap-1">
-                          <Button size="sm" variant="ghost" onClick={() => void toggleListing(o)} disabled={dirty}>
-                            {o.listing_status === 'listed' ? '下架' : '上架'}
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => setDraft((rows) => rows.filter((r) => r.port !== o.port))}>
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {[...draft].sort((a, b) => a.port - b.port).map((o) => {
+                    const editing = editingKey === o._key
+                    return (
+                      <TableRow key={o._key} className={editing ? 'bg-muted/40' : undefined}>
+                        <TableCell className="font-mono text-xs font-medium">{o.port}</TableCell>
+                        <TableCell
+                          className="font-mono text-xs text-muted-foreground"
+                          title="落地机 hysteria2 实际监听的端口，由「运行参数 → 落地端口」全局固定，所有落地机共用同一个值"
+                        >
+                          {data?.landing_port ?? '—'}
+                        </TableCell>
+                        {editing && editForm ? (
+                          <>
+                            <TableCell>
+                              <Input
+                                className="h-8"
+                                value={editForm.region}
+                                placeholder="US:United States"
+                                onChange={(e) => setEditForm({ ...editForm, region: e.target.value })}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select value={editForm.node_id} onValueChange={(v) => setEditForm({ ...editForm, node_id: v })}>
+                                <SelectTrigger className="h-8 w-[170px]"><SelectValue className="min-w-0 truncate" /></SelectTrigger>
+                                <SelectContent>
+                                  {nodeOptions.map((n) => (
+                                    <SelectItem key={n.node_id} value={n.node_id} title={`${n.node_id} · ${n.public_ip}`}>
+                                      {landingLabel(n)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                className="h-8"
+                                value={editForm.sni}
+                                placeholder="www.example.com"
+                                onChange={(e) => setEditForm({ ...editForm, sni: e.target.value })}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select
+                                value={editForm.listing_status}
+                                onValueChange={(v) => setEditForm({ ...editForm, listing_status: v })}
+                              >
+                                <SelectTrigger className="h-8 w-[106px]"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="listed">已上架</SelectItem>
+                                  <SelectItem value="delisted">已下架</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex gap-1">
+                                <Button size="sm" onClick={() => saveEdit(o)}>
+                                  <Check className="h-3.5 w-3.5" /> 保存
+                                </Button>
+                                <Button size="sm" variant="ghost" onClick={cancelEdit}>
+                                  <X className="h-3.5 w-3.5" /> 取消
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </>
+                        ) : (
+                          <>
+                            <TableCell className="truncate" title={o.region}>{o.region}</TableCell>
+                            <TableCell className="font-mono text-xs" title={o.node_id}>{nodeIpOf(o.node_id)}</TableCell>
+                            <TableCell className="truncate font-mono text-xs" title={o.sni}>{o.sni}</TableCell>
+                            <TableCell>
+                              <Badge variant={o.listing_status === 'listed' ? 'success' : 'secondary'} className="whitespace-nowrap">
+                                {o.listing_status === 'listed' ? '已上架' : '已下架'}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex gap-1">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={editingKey !== null}
+                                  onClick={() => startEdit(o)}
+                                  title="编辑展示名 / 落地机 / SNI / 状态（保存后仍是草稿，需发布才写库）"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" /> 编辑
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title={dirty
+                                    ? '草稿有未发布改动：先发布或放弃草稿，再用这个即时开关'
+                                    : '即时生效：直接改线上上下架状态，零批次'}
+                                  onClick={() => void toggleListing(o)}
+                                  disabled={dirty || editingKey !== null}
+                                >
+                                  {o.listing_status === 'listed' ? '下架' : '上架'}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title="从草稿移除（需预览 + 发布才真正删除）"
+                                  disabled={editingKey !== null}
+                                  onClick={() => removeRow(o)}
+                                >
+                                  <Trash2 className="h-4 w-4 text-destructive" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </>
+                        )}
+                      </TableRow>
+                    )
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -515,6 +721,33 @@ export function ProxyOutletsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* 有未发布改动时的刷新保护：草稿是唯一待发布内容，刷新即丢弃 */}
+      <Dialog open={refreshConfirmOpen} onOpenChange={(v) => !v && setRefreshConfirmOpen(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>刷新会丢弃未发布的改动</DialogTitle>
+            <DialogDescription>
+              当前草稿与线上声明不一致
+              {removedPorts.length > 0 && `（待删除 ${removedPorts.join('、')}）`}
+              {addedCount > 0 && `（待新增 ${addedCount} 条）`}
+              。刷新会重新从服务端加载声明，这些改动全部丢失。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRefreshConfirmOpen(false)}>返回继续编辑</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setRefreshConfirmOpen(false)
+                void load()
+              }}
+            >
+              丢弃改动并刷新
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* 运行参数 */}
       <Dialog open={runtimeOpen} onOpenChange={(v) => !v && setRuntimeOpen(false)}>
         <DialogContent className="max-w-2xl">
@@ -548,5 +781,80 @@ export function ProxyOutletsPage() {
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+// 端口规范：把「哪一层端口唯一、哪一层可以重复」直接写在页面上。
+// 出口行里填的是接入端口（客户端实际连接的端口），它必须全局唯一；
+// 落地端口是每台落地机本地的监听端口，由「运行参数」统一固定，天然可以在多台机器上相同。
+function PortPlaneGuide({
+  poolStart,
+  poolEnd,
+  landingPort,
+}: {
+  poolStart: number
+  poolEnd: number
+  landingPort: number
+}) {
+  return (
+    <details className="rounded-lg border bg-muted/30 [&_summary::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium">
+        <Network className="h-4 w-4 text-primary" />
+        端口使用规范：接入端口 / 落地端口 / 管理面，三层各管一段
+      </summary>
+      <div className="space-y-3 border-t px-3 py-3">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-[150px]">平面</TableHead>
+              <TableHead className="w-[210px]">端口</TableHead>
+              <TableHead className="w-[240px]">作用域</TableHead>
+              <TableHead>能否跨机复用</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell className="text-xs font-medium">接入端口<br /><span className="text-muted-foreground">客户端 → 中转 anytls</span></TableCell>
+              <TableCell className="font-mono text-xs">{poolStart}–{poolEnd} 中的单个端口</TableCell>
+              <TableCell className="text-xs">全局唯一：所有中转渲染同一份配置</TableCell>
+              <TableCell className="text-xs text-destructive">否，一个端口只能对应一条链路</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell className="text-xs font-medium">落地端口<br /><span className="text-muted-foreground">中转 → 落地 hysteria2</span></TableCell>
+              <TableCell className="font-mono text-xs">{landingPort || '—'}</TableCell>
+              <TableCell className="text-xs">每台落地机本地监听，全局固定同一值</TableCell>
+              <TableCell className="text-xs text-emerald-600">是，所有落地机天然相同</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell className="text-xs font-medium">管理面<br /><span className="text-muted-foreground">SSH / 网关 / 文件</span></TableCell>
+              <TableCell className="font-mono text-xs">各机自定义</TableCell>
+              <TableCell className="text-xs">每台机器独立</TableCell>
+              <TableCell className="text-xs text-emerald-600">是</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>
+            <strong className="text-foreground">为什么接入端口必须唯一：</strong>
+            中转侧渲染出来的是一张 <span className="font-mono">IN-PORT,&lt;端口&gt;,&lt;落地 outbound&gt;</span> 规则表，
+            同一个端口只能出现一次。两个出口抢同一个端口，客户端连到该端口时无法判定该走哪台落地机，
+            后写的那条会直接覆盖前一条——所以这里按全局校验，不是按落地机校验。
+          </p>
+          <p>
+            <strong className="text-foreground">为什么落地端口不在这里填：</strong>
+            中转对每台落地机都用同一个 <span className="font-mono">landing_port</span> 建 hysteria2 出站，
+            落地侧的 <span className="font-mono">listen</span> 也统一是该值。它属于「运行参数」这一层，
+            改一次对所有落地机同时生效，因此不存在「这台机器 26019、那台 26022」的配置。
+          </p>
+          <p>
+            <strong className="text-foreground">多台落地机怎么规划：</strong>
+            把 {poolEnd - poolStart + 1} 个接入端口按落地机分段（例如每台 20 个），段位写进节点台账备注，
+            之后只在本机段内取号；{landingPort ? `${landingPort} 本身是落地端口，建议不要拿来当接入端口` : '落地端口建议不要拿来当接入端口'}，
+            否则日志与抓包里两种 26019 会互相干扰。
+          </p>
+        </div>
+      </div>
+    </details>
   )
 }

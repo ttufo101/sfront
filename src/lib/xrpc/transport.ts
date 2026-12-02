@@ -2,7 +2,8 @@
 // 页面/组件禁止直接使用 fetch；统一走 xrpcAdminCall（后台）与 xrpcLoginCall（鉴权）。
 
 import { config } from '@/config'
-import { getAccessToken, getValidAccessToken } from '@/lib/auth/session'
+import { toast } from 'sonner'
+import { clearSession, getAccessToken, getValidAccessToken } from '@/lib/auth/session'
 import { uuidV4 } from '@/lib/utils'
 import { ADMIN_MODULE, LOGIN_MODULE, AdminContract, AdminMethod } from './admin-contract'
 import { XrpcCom, XrpcEnvelope, XrpcError, XrpcResponseEnvelope } from './types'
@@ -10,6 +11,26 @@ import { XrpcCom, XrpcEnvelope, XrpcError, XrpcResponseEnvelope } from './types'
 export interface CallOptions {
   signal?: AbortSignal
   timeoutMs?: number
+}
+
+/** 登录态失效的统一提示文案：网关的 "token is missing" 对使用者没有意义。 */
+export const AUTH_EXPIRED_MESSAGE = '登录状态已失效，请重新登录'
+
+let lastAuthToastAt = 0
+
+/**
+ * 登录态失效的统一出口。
+ * 关键点：必须清掉本地会话，让 subscribeSession 通知 AuthProvider → RequireAuth 跳登录页。
+ * 只清 localStorage 而不通知 React，页面会停在原地反复发空 token 请求。
+ * 并发请求会一起 401，这里做 3s 去重，避免叠出一堆相同的 toast。
+ */
+function handleAuthExpired(): void {
+  clearSession()
+  const now = Date.now()
+  if (now - lastAuthToastAt > 3000) {
+    lastAuthToastAt = now
+    toast.error(AUTH_EXPIRED_MESSAGE)
+  }
 }
 
 const DEV_ID_KEY = 'starland.admin.dev_id'
@@ -40,7 +61,17 @@ function resolveUrl(path: string): string {
   return config.apiBase ? config.apiBase + path : path
 }
 
-async function postJson<T>(path: string, envelope: XrpcEnvelope, opts?: CallOptions): Promise<T> {
+/**
+ * 发一次 xrpc 请求。
+ * @param authFail 401 时是否按“登录态失效”处理（受保护接口 true，登录/刷新 false——
+ *                 登录失败同样返回 401，但那是业务错误提示，不能顺手把页面踢回登录页）。
+ */
+async function postJson<T>(
+  path: string,
+  envelope: XrpcEnvelope,
+  opts?: CallOptions,
+  authFail = false,
+): Promise<T> {
   const controller = new AbortController()
   const timer = opts?.timeoutMs ? setTimeout(() => controller.abort(), opts.timeoutMs) : undefined
   if (opts?.signal) {
@@ -64,10 +95,21 @@ async function postJson<T>(path: string, envelope: XrpcEnvelope, opts?: CallOpti
       } catch {
         // 响应体非 JSON，保持 HTTP 状态码提示
       }
+      // 401 = 凭证缺失/过期/被吊销。统一转成“登录态失效”，并把用户送回登录页，
+      // 而不是把 "token is missing" 这种网关内部措辞丢到页面上。
+      if (res.status === 401 && authFail) {
+        handleAuthExpired()
+        throw new XrpcError(401, AUTH_EXPIRED_MESSAGE, 'auth')
+      }
       throw new XrpcError(-1, msg)
     }
     const body = (await res.json()) as XrpcResponseEnvelope<T>
     // 处理顺序：传输成功 → 业务信封 → code != 0 转业务错误 → 取 data
+    // 个别链路会把 401 塞进 HTTP 200 的信封里，这里一并兜住。
+    if (body.code === 401 && authFail) {
+      handleAuthExpired()
+      throw new XrpcError(401, AUTH_EXPIRED_MESSAGE, 'auth')
+    }
     if (body.code !== 0) throw new XrpcError(body.code, body.msg || '业务错误')
     return body.data
   } catch (e) {
@@ -89,12 +131,18 @@ export async function xrpcCall<T = unknown>(
   opts?: CallOptions,
 ): Promise<T> {
   // 后台受保护调用：自动保证 token 有效（过期则触发刷新）
-  const jwt = (await getValidAccessToken()) ?? ''
+  const jwt = await getValidAccessToken()
+  if (!jwt) {
+    // 无凭证说明会话已被清掉（刷新失败 / 被其它设备顶号 / 手工清缓存）。
+    // 再发一次空 token 请求只会拿到 "token is missing"，直接判定登录失效并跳登录页。
+    handleAuthExpired()
+    throw new XrpcError(401, AUTH_EXPIRED_MESSAGE, 'auth')
+  }
   const envelope: XrpcEnvelope = {
     com: buildCom(jwt),
     req: { module, method, params },
   }
-  return postJson<T>(config.adminEndpoint, envelope, opts)
+  return postJson<T>(config.adminEndpoint, envelope, opts, true)
 }
 
 /** 后台管理调用（统一网关 /startlandapi，module 固定 starland.admin.com） */

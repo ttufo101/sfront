@@ -1,11 +1,12 @@
-import { createContext, useContext, useState, type ReactNode } from 'react'
-import { login as loginApi, refreshTokenApi, toSession } from './api/login'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { login as loginApi, refreshTokenApi, toSession, type LoginOutcome } from './api/login'
 import {
   clearSession,
   getSession,
   isAdmin as sessionIsAdmin,
   saveSession,
   setRefreshHandler,
+  subscribeSession,
   type SessionTokens,
 } from '@/lib/auth/session'
 
@@ -19,7 +20,8 @@ interface AuthContextValue {
   authed: boolean
   admin: boolean
   uid: string | null
-  login: (email: string, password: string) => Promise<void>
+  /** 返回登录结果：设备数超限时不落会话，由调用方引导用户剔除旧设备后重登录。 */
+  login: (email: string, password: string, replaceDeviceId?: string) => Promise<LoginOutcome>
   logout: () => void
 }
 
@@ -28,17 +30,18 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<SessionTokens | null>(() => getSession())
 
-  const login = async (email: string, password: string) => {
-    const res = await loginApi(email, password)
-    const s: SessionTokens = {
-      uid: res.uid,
-      accessToken: res.access_token,
-      refreshToken: res.refresh_token,
-      accessExpireAt: Number(res.access_expire_at),
-      refreshExpireAt: Number(res.refresh_expire_at),
+  // 订阅会话变化：刷新失败、token 被服务端吊销、其它标签页登出都会走到这里，
+  // 立刻把 authed 置为 false，交给 RequireAuth 跳登录页（否则页面会卡在
+  // “加载失败：token is missing” 这种无解状态）。
+  useEffect(() => subscribeSession(setSession), [])
+
+  const login = async (email: string, password: string, replaceDeviceId?: string) => {
+    const outcome = await loginApi(email, password, replaceDeviceId)
+    if (outcome.session) {
+      saveSession(outcome.session)
+      setSession(outcome.session)
     }
-    saveSession(s)
-    setSession(s)
+    return outcome
   }
 
   const logout = () => {

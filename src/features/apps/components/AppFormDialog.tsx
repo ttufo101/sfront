@@ -3,7 +3,7 @@
 // TLS 证书对是应用级可选资产：上传走文件服务独立的 deployer-secrets/ 前缀，
 // deployer 只登记 file_id + sha256，证书内容从不进入 RPC 请求或页面回显。
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { toast } from 'sonner'
 import { Loader2, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -97,7 +97,7 @@ export function AppFormDialog({ open, onClose, onCreated, app }: Props) {
 
   const pickCert = async (
     role: DeployerSecretRole,
-    setter: (s: CertState) => void,
+    setter: Dispatch<SetStateAction<CertState>>,
     file: File | undefined,
   ) => {
     if (!file) return
@@ -113,22 +113,32 @@ export function AppFormDialog({ open, onClose, onCreated, app }: Props) {
   const uploadCert = async (
     role: DeployerSecretRole,
     state: CertState,
-    setter: (s: CertState) => void,
+    setter: Dispatch<SetStateAction<CertState>>,
   ) => {
-    if (!state.file) {
+    const file = state.file
+    if (!file) {
       toast.error('请先选择文件')
       return
     }
-    setter({ ...state, uploading: true, progress: 0 })
+    const idemKey = state.key
+    // 与 VersionFormDialog 同理：迟到的 upload progress 事件若用旧快照回写，
+    // 会把已成功的 result 覆盖掉、uploading 拉回 true。这里用函数式更新 + settled 守卫。
+    let settled = false
+    setter((prev) => ({ ...prev, uploading: true, result: null, progress: 0 }))
     try {
-      const res = await uploadDeployerSecret(state.file, role, {
-        idempotencyKey: state.key,
-        onProgress: (p) => setter({ ...state, uploading: true, progress: p }),
+      const res = await uploadDeployerSecret(file, role, {
+        idempotencyKey: idemKey,
+        onProgress: (p) => {
+          if (settled) return
+          setter((prev) => (prev.uploading ? { ...prev, progress: p } : prev))
+        },
       })
-      setter({ ...state, result: res, uploading: false, progress: 100 })
-      toast.success(`${state.file.name} 已上传（sha256 ${res.sha256.slice(0, 8)}…）`)
+      settled = true
+      setter((prev) => ({ ...prev, result: res, uploading: false, progress: 100 }))
+      toast.success(`${file.name} 已上传（sha256 ${res.sha256.slice(0, 8)}…）`)
     } catch (e) {
-      setter({ ...state, result: null, uploading: false, progress: null })
+      settled = true
+      setter((prev) => ({ ...prev, result: null, uploading: false, progress: null }))
       toast.error(e instanceof Error ? e.message : '上传失败')
     }
   }
@@ -207,7 +217,7 @@ export function AppFormDialog({ open, onClose, onCreated, app }: Props) {
     id: string,
     label: string,
     state: CertState,
-    setter: (s: CertState) => void,
+    setter: Dispatch<SetStateAction<CertState>>,
   ) => (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
@@ -237,9 +247,12 @@ export function AppFormDialog({ open, onClose, onCreated, app }: Props) {
               file_id={state.result.file_id} · sha256={state.result.sha256}
             </div>
           )}
-          {state.progress !== null && state.progress < 100 && (
+          {state.uploading && state.progress !== null && (
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-muted">
-              <div className="h-full bg-primary" style={{ width: `${state.progress}%` }} />
+              <div
+                className="h-full bg-primary"
+                style={{ width: `${Math.max(2, state.progress)}%` }}
+              />
             </div>
           )}
         </div>

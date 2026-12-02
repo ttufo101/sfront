@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Copy, KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Wifi } from 'lucide-react'
+import { Copy, KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Terminal, Trash2, Wifi } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { XrpcError } from '@/lib/xrpc/types'
 import type { GetPublicKeyResponse, NodeAsset } from '@/lib/xrpc/deployer-contract'
@@ -181,6 +181,26 @@ export function NodeAssetsPage() {
     return `该机名下还有 ${count} 条出口声明，请先在「落地出口」删行并发布（草稿删行 → 预览 → 发布），再删除`
   }
 
+  // 置灰原因必须直接可见：只放 title 时用户看到的是一个不可点的按钮，不知道卡在哪。
+  const blockReason = (n: NodeAsset): { text: string; to?: string; label?: string } | null => {
+    if (canDelete(n)) return null
+    if (!gateReady) return { text: '依赖数据加载失败，无法判定删除条件' }
+    if (n.node_type === 'relay') {
+      const isolated = relayScheduling[n.node_id] === 'isolated'
+      return {
+        text: isolated ? '仍有固定分配用户未迁移' : '未下架接入',
+        to: '/nodes?tab=relay',
+        label: '去中转接入',
+      }
+    }
+    const count = outletCounts[n.node_id] ?? 0
+    return {
+      text: `还有 ${count} 条出口声明（下架不等于删除）`,
+      to: '/nodes?tab=outlets',
+      label: '去落地出口',
+    }
+  }
+
   const onDeleteConfirm = async () => {
     if (!deleteTarget) return
     setDeleting(true)
@@ -297,6 +317,7 @@ export function NodeAssetsPage() {
                 该公钥需带外写入每台目标节点对应 SSH 用户的 authorized_keys（可在下方「纳管」中一键生成命令）。
                 私钥由管理员用 ssh-keygen 生成后导入 deployer，AES-256-GCM 加密落库，绝不下发到浏览器。
               </p>
+              <DeployerAccountGuide pubkey={publicKey.public_key} />
             </>
           ) : (
             <Skeleton className="h-12 w-full" />
@@ -417,30 +438,42 @@ export function NodeAssetsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <div className="flex justify-end gap-1">
-                          <Button variant="outline" size="sm" onClick={() => setBootstrapNode(n)}>
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            纳管
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => void onTest(n)} disabled={testingId === n.node_id}>
-                            {testingId === n.node_id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wifi className="h-3.5 w-3.5" />}
-                            测试
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(n)}>
-                            <Pencil className="h-3.5 w-3.5" />
-                            编辑
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive hover:text-destructive"
-                            disabled={!canDelete(n)}
-                            title={deleteHint(n)}
-                            onClick={() => setDeleteTarget(n)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            删除
-                          </Button>
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="flex justify-end gap-1">
+                            <Button variant="outline" size="sm" onClick={() => setBootstrapNode(n)}>
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              纳管
+                            </Button>
+                            <Button variant="ghost" size="sm" onClick={() => void onTest(n)} disabled={testingId === n.node_id}>
+                              {testingId === n.node_id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wifi className="h-3.5 w-3.5" />}
+                              测试
+                            </Button>
+                            <Button variant="ghost" size="sm" onClick={() => openEdit(n)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-destructive hover:text-destructive"
+                              disabled={!canDelete(n)}
+                              title={deleteHint(n)}
+                              onClick={() => setDeleteTarget(n)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              删除
+                            </Button>
+                          </div>
+                          {blockReason(n) && (
+                            <div className="flex items-center gap-1 text-[11px] leading-tight text-amber-700">
+                              <span>{blockReason(n)!.text}</span>
+                              {blockReason(n)!.to && (
+                                <Link to={blockReason(n)!.to!} className="underline">
+                                  {blockReason(n)!.label}
+                                </Link>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -521,5 +554,143 @@ export function NodeAssetsPage() {
       </Dialog>
 
     </div>
+  )
+}
+
+// 纳管账号规范：把「用哪个账号、要什么权限、缺了会怎样」固化成页面上的可复制清单，
+// 避免每次新机器都靠口头约定，也避免在 root 上执行命令导致公钥写进 /root 却用 deployer 登录。
+function DeployerAccountGuide({ pubkey }: { pubkey: string }) {
+  const script = `set -eu
+PUB='${pubkey}'
+
+# 1) sshd 必须允许公钥认证（00- 前缀：sshd 关键字首次出现生效，99- 会被前面的 drop-in 覆盖）
+mkdir -p /etc/ssh/sshd_config.d
+printf '%s\\n' 'PubkeyAuthentication yes' > /etc/ssh/sshd_config.d/00-starland-pubkey.conf
+sshd -t && (systemctl reload ssh 2>/dev/null || systemctl reload sshd)
+
+# 2) 建 deployer：必须是 bash，且 HOME 必须是 /home/deployer（sshd 按 passwd 里的 HOME 找 authorized_keys）
+id deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
+usermod -s /bin/bash deployer
+[ "$(getent passwd deployer | cut -d: -f6)" = /home/deployer ] || usermod -d /home/deployer -m deployer
+install -d -m 700 -o deployer -g deployer /home/deployer/.ssh
+grep -qxF "$PUB" /home/deployer/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' "$PUB" >> /home/deployer/.ssh/authorized_keys
+chown -R deployer:deployer /home/deployer/.ssh && chmod 600 /home/deployer/.ssh/authorized_keys
+
+# 3) 免密 sudo：远端所有命令统一走 sudo -n sh -c，缺 NOPASSWD 会在第一条命令就失败
+printf '%s\\n' 'deployer ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-starland-deployer
+chmod 440 /etc/sudoers.d/90-starland-deployer && visudo -cf /etc/sudoers.d/90-starland-deployer
+
+# 4) 禁用口令，只留公钥
+passwd -l deployer >/dev/null 2>&1 || true
+
+# 5) 自验：pubkeyauthentication 必须是 yes；sudo 输出必须含 NOPASSWD
+sshd -T | grep -Ei '^(pubkeyauthentication|permitrootlogin)'
+sudo -l -U deployer | tail -2`
+
+  return (
+    <details className="rounded-lg border bg-muted/30 [&_summary::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium">
+        <Terminal className="h-4 w-4 text-primary" />
+        纳管账号规范（deployer）：新建节点前必须满足的 4 个条件
+      </summary>
+      <div className="space-y-3 border-t px-3 py-3">
+        <p className="text-xs text-muted-foreground">
+          deployer 服务以非 root 进程驱动远端：SSH 登录账号为
+          <span className="mx-1 font-mono text-foreground">t_node_asset.ssh_user</span>
+          指定的用户（统一用 <span className="font-mono text-foreground">deployer</span>），
+          远端命令一律包装成 <span className="font-mono text-foreground">sudo -n sh -c '&lt;cmd&gt;'</span>。
+          因此该账号必须有<strong>免密 sudo</strong>，否则第一条命令就会因要密码而中断。整个流程不收集、不保存任何节点口令。
+        </p>
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium">在目标机以 root 身份执行（幂等，可重复跑）</span>
+          <Button variant="outline" size="sm" onClick={() => void copyText(script)}>
+            <Copy className="h-3.5 w-3.5" />
+            复制脚本
+          </Button>
+        </div>
+        <Textarea readOnly rows={10} className="font-mono text-[11px] leading-relaxed" value={script} />
+
+        <div className="space-y-1.5">
+          <span className="text-xs font-medium">验收标准（4 条全满足才算纳管账号就绪）</span>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[180px]">检查项</TableHead>
+                <TableHead>要求</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow>
+                <TableCell className="text-xs">登录方式</TableCell>
+                <TableCell className="text-xs">
+                  <span className="font-mono">PublicKeyAuthentication yes</span>，账号口令禁用（<span className="font-mono">passwd -l</span>）
+                </TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="text-xs">公钥落点</TableCell>
+                <TableCell className="text-xs">
+                  <span className="font-mono">/home/deployer/.ssh/authorized_keys</span>，owner deployer、权限 600、目录 700
+                </TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="text-xs">Shell 与 HOME</TableCell>
+                <TableCell className="text-xs">
+                  <span className="font-mono">/bin/bash</span> + <span className="font-mono">HOME=/home/deployer</span>
+                  （nologin 或 HOME 错位都会表现为「公钥写对了仍认证失败」）
+                </TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="text-xs">提权</TableCell>
+                <TableCell className="text-xs">
+                  <span className="font-mono">deployer ALL=(ALL) NOPASSWD: ALL</span>：部署要写 <span className="font-mono">/opt/&lt;app&gt;</span>、
+                  改 systemd unit、重启服务，全部经 <span className="font-mono">sudo -n</span>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-xs font-medium">失败特征对照（纳管回执里的报错 → 该修哪一条）</span>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[260px]">现象</TableHead>
+                <TableHead className="w-[150px]">根因</TableHead>
+                <TableHead>处理</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow>
+                <TableCell className="font-mono text-[11px]">attempted methods [none]</TableCell>
+                <TableCell className="text-xs">sshd 未提供公钥方式</TableCell>
+                <TableCell className="text-xs">第 1 步；用 <span className="font-mono">sshd -T | grep pubkey</span> 确认回 yes</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="font-mono text-[11px]">attempted methods [publickey], no supported methods remain</TableCell>
+                <TableCell className="text-xs">公钥不在目标用户的 authorized_keys，或权限/属主不对</TableCell>
+                <TableCell className="text-xs">第 2 步；核对 HOME、owner 与 600/700</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="font-mono text-[11px]">sudo: a password is required</TableCell>
+                <TableCell className="text-xs">缺免密 sudo</TableCell>
+                <TableCell className="text-xs">第 3 步；<span className="font-mono">sudo -l -U deployer</span> 应出现 NOPASSWD</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="font-mono text-[11px]">This account is currently not available</TableCell>
+                <TableCell className="text-xs">登录 shell 是 nologin</TableCell>
+                <TableCell className="text-xs"><span className="font-mono">usermod -s /bin/bash deployer</span></TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="font-mono text-[11px]">host key / fingerprint mismatch</TableCell>
+                <TableCell className="text-xs">回执指纹与实机不符</TableCell>
+                <TableCell className="text-xs">重新带外核对，不要直接确认；系统不做 TOFU</TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+    </details>
   )
 }

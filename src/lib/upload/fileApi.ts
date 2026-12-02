@@ -27,14 +27,35 @@ export interface AppReleaseUploadResult {
   request_id: string
 }
 
+/** 上传阶段计时（毫秒时间戳），用于区分「浏览器上行」与「服务端处理」各自耗时。 */
+export interface UploadTiming {
+  /** 请求发出时刻（不含前置的 SHA-256 计算） */
+  startedAt: number
+  /** 请求体全部发完的时刻；未发完就失败时为 null */
+  bodySentAt: number | null
+  /** 收到响应的时刻 */
+  respondedAt: number
+}
+
 export interface UploadAppReleaseOptions {
   platform: string
   packageType: string
   /** 调用方生成的 UUID v4 幂等键（api.md §1/§2） */
   idempotencyKey: string
+  /** 调用方已算好的 SHA-256，传入可避免对大文件二次哈希 */
+  sha256?: string
   onProgress?: (percent: number) => void
+  /** 阶段计时回调：让页面能显示「上送 Xs · 服务端 Ys」，便于定位慢在哪一段 */
+  onTiming?: (timing: UploadTiming) => void
   signal?: AbortSignal
 }
+
+/**
+ * 单次上传的总超时。上限按 MAX_RELEASE_FILE_SIZE（500 MB）估算：
+ * 慢速上行传满 500 MB 可能接近 20 分钟，故留到 30 分钟；
+ * 目的是兜住「服务端无响应导致永远卡在上传中」的情况，而不是限制正常慢速上传。
+ */
+const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000
 
 /** 文件服务错误：归一为 {code, message, requestId}，并附带联调诊断字段。 */
 export class FileUploadError extends Error {
@@ -155,6 +176,9 @@ async function uploadDeployerFile(
   return new Promise<DeployerArtifactUploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', url, true)
+    // 兜底超时：制品是几十 MB 的 ELF，服务端还要校验 + 转存；没有超时会让
+    // Promise 永远 pending，UI 卡在「上传中…」且「登记版本」永久置灰。
+    xhr.timeout = UPLOAD_TIMEOUT_MS
     xhr.setRequestHeader('Idempotency-Key', opts.idempotencyKey)
     xhr.setRequestHeader('X-File-Size', String(file.size))
     xhr.setRequestHeader('X-File-SHA256', sha256)
@@ -179,6 +203,15 @@ async function uploadDeployerFile(
     }
     xhr.onerror = () => reject(new FileUploadError('NETWORK_ERROR', '网络错误，上传失败', undefined, { url }))
     xhr.onabort = () => reject(new FileUploadError('ABORTED', '上传已取消', undefined, { url }))
+    xhr.ontimeout = () =>
+      reject(
+        new FileUploadError(
+          'TIMEOUT',
+          `上传超时（${Math.round(UPLOAD_TIMEOUT_MS / 60000)} 分钟内未收到服务端响应）`,
+          undefined,
+          { url },
+        ),
+      )
     if (opts.signal) opts.signal.addEventListener('abort', () => xhr.abort(), { once: true })
     const form = new FormData()
     form.append('file', file)
@@ -256,7 +289,8 @@ export async function uploadAppRelease(
   opts: UploadAppReleaseOptions,
 ): Promise<AppReleaseUploadResult> {
   const url = resolveFileUrl('/api/v1/app-releases')
-  const sha256 = await computeSha256(file)
+  // 页面选文件时已算过 SHA-256，这里优先复用，避免对几十 MB 的包二次哈希（既慢又挡不住用户点击）
+  const sha256 = opts.sha256 || (await computeSha256(file))
   const token = await getValidAccessToken()
   const tokenDiag = token
     ? { userId: getAccessTokenUserId(token), expireAt: getAccessTokenExpireAt(token) }
@@ -264,7 +298,15 @@ export async function uploadAppRelease(
 
   return new Promise<AppReleaseUploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
+    const startedAt = Date.now()
+    // 请求体发完的时刻：body 发完后浏览器只剩「等服务端响应」，此时进度条会停在 100%
+    let bodySentAt: number | null = null
+    const reportTiming = () =>
+      opts.onTiming?.({ startedAt, bodySentAt, respondedAt: Date.now() })
+
     xhr.open('POST', url, true)
+    // 兜底超时：否则服务端不回包时 Promise 永远 pending，UI 会一直显示「上传中…」
+    xhr.timeout = UPLOAD_TIMEOUT_MS
     xhr.setRequestHeader('Idempotency-Key', opts.idempotencyKey)
     xhr.setRequestHeader('X-File-Size', String(file.size))
     xhr.setRequestHeader('X-File-SHA256', sha256)
@@ -272,10 +314,13 @@ export async function uploadAppRelease(
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && opts.onProgress) {
-        opts.onProgress(Math.round((e.loaded / e.total) * 100))
+        const percent = Math.round((e.loaded / e.total) * 100)
+        if (percent >= 100 && bodySentAt === null) bodySentAt = Date.now()
+        opts.onProgress(percent)
       }
     }
     xhr.onload = () => {
+      reportTiming()
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           resolve(JSON.parse(xhr.responseText) as AppReleaseUploadResult)
@@ -296,7 +341,8 @@ export async function uploadAppRelease(
       }
     }
     // 网络层失败（如网关 connection: close 断连、CORS、代理未命中）：附上请求 URL 便于定位
-    xhr.onerror = () =>
+    xhr.onerror = () => {
+      reportTiming()
       reject(
         new FileUploadError('NETWORK_ERROR', '网络错误，上传失败', undefined, {
           url,
@@ -304,7 +350,25 @@ export async function uploadAppRelease(
           tokenExpireAt: tokenDiag?.expireAt ?? null,
         }),
       )
-    xhr.onabort = () =>
+    }
+    // 超时：服务端迟迟不回包时给出确定结论，而不是让按钮一直停在「上传中」
+    xhr.ontimeout = () => {
+      reportTiming()
+      reject(
+        new FileUploadError(
+          'TIMEOUT',
+          `上传超时（${Math.round(UPLOAD_TIMEOUT_MS / 60000)} 分钟内未收到服务端响应）`,
+          undefined,
+          {
+            url,
+            tokenUserId: tokenDiag?.userId ?? null,
+            tokenExpireAt: tokenDiag?.expireAt ?? null,
+          },
+        ),
+      )
+    }
+    xhr.onabort = () => {
+      reportTiming()
       reject(
         new FileUploadError('ABORTED', '上传已取消', undefined, {
           url,
@@ -312,6 +376,7 @@ export async function uploadAppRelease(
           tokenExpireAt: tokenDiag?.expireAt ?? null,
         }),
       )
+    }
     if (opts.signal) {
       opts.signal.addEventListener('abort', () => xhr.abort(), { once: true })
     }

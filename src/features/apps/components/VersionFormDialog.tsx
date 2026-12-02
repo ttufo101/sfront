@@ -3,7 +3,7 @@
 // 用户直传二进制、无需打包；服务端按 ELF magic 校验，下发时直写 + mv -f 原子替换。
 // 两个文件都必须上传成功才允许提交，避免产生「版本存在但制品缺失」的坏数据。
 
-import { useState } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import { toast } from 'sonner'
 import { Loader2, UploadCloud } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -27,6 +27,7 @@ import {
 } from '@/lib/upload/fileApi'
 import { uuidV4 } from '@/lib/upload/sha256'
 import { formatBytes } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { createAppVersion } from '../api/apps'
 import type { AppDefinition, AppVersion } from '@/lib/xrpc/deployer-contract'
 import { XrpcError } from '@/lib/xrpc/types'
@@ -58,7 +59,7 @@ export function VersionFormDialog({ app, open, nextVersionNo, onClose, onCreated
 
   const pick = async (
     kind: DeployerArtifactKind,
-    setter: (s: UploadState) => void,
+    setter: Dispatch<SetStateAction<UploadState>>,
     file: File | undefined,
   ) => {
     if (!file) return
@@ -73,22 +74,36 @@ export function VersionFormDialog({ app, open, nextVersionNo, onClose, onCreated
   const upload = async (
     kind: DeployerArtifactKind,
     state: UploadState,
-    setter: (s: UploadState) => void,
+    setter: Dispatch<SetStateAction<UploadState>>,
   ) => {
-    if (!state.file) {
+    const file = state.file
+    if (!file) {
       toast.error('请先选择文件')
       return
     }
-    setter({ ...state, uploading: true, progress: 0 })
+    const key = state.key
+    // 为什么要有 settled 守卫：
+    // 浏览器可能在 onload 之后才派发最后一个 upload progress 事件（任务队列乱序）。
+    // 老代码在进度回调里写 `{ ...state, uploading: true }`（state 是点击时的快照），
+    // 会把已经写入的 result 覆盖回 null 并把 uploading 拉回 true ——
+    // 表现就是「服务端已 201，但按钮一直停在“上传中…”，登记版本永久置灰」。
+    // 现在：全部改成函数式更新 + 成功后丢弃迟到的进度事件。
+    let settled = false
+    setter((prev) => ({ ...prev, uploading: true, result: null, progress: 0 }))
     try {
-      const res = await uploadDeployerArtifact(state.file, kind, {
-        idempotencyKey: state.key,
-        onProgress: (p) => setter({ ...state, uploading: true, progress: p }),
+      const res = await uploadDeployerArtifact(file, kind, {
+        idempotencyKey: key,
+        onProgress: (p) => {
+          if (settled) return
+          setter((prev) => (prev.uploading ? { ...prev, progress: p } : prev))
+        },
       })
-      setter({ ...state, result: res, uploading: false, progress: 100 })
-      toast.success(`${state.file.name} 已上传（sha256 ${res.sha256.slice(0, 8)}…）`)
+      settled = true
+      setter((prev) => ({ ...prev, result: res, uploading: false, progress: 100 }))
+      toast.success(`${file.name} 已上传（sha256 ${res.sha256.slice(0, 8)}…）`)
     } catch (e) {
-      setter({ ...state, result: null, uploading: false, progress: null })
+      settled = true
+      setter((prev) => ({ ...prev, result: null, uploading: false, progress: null }))
       toast.error(e instanceof Error ? e.message : '上传失败')
     }
   }
@@ -131,7 +146,7 @@ export function VersionFormDialog({ app, open, nextVersionNo, onClose, onCreated
     label: string,
     hint: string,
     state: UploadState,
-    setter: (s: UploadState) => void,
+    setter: Dispatch<SetStateAction<UploadState>>,
   ) => (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
@@ -161,10 +176,19 @@ export function VersionFormDialog({ app, open, nextVersionNo, onClose, onCreated
               file_id={state.result.file_id} · sha256={state.result.sha256}
             </div>
           )}
-          {state.progress !== null && state.progress < 100 && (
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-muted">
-              <div className="h-full bg-primary" style={{ width: `${state.progress}%` }} />
-            </div>
+          {state.uploading && state.progress !== null && (
+            <>
+              {/* 100% 只代表浏览器把请求体发完，服务端还要校验 ELF + 转存；此时进度条保持满格并呼吸 */}
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-muted">
+                <div
+                  className={cn('h-full bg-primary', state.progress >= 100 && 'animate-pulse')}
+                  style={{ width: `${Math.max(2, state.progress)}%` }}
+                />
+              </div>
+              {state.progress >= 100 && (
+                <p className="mt-1 text-xs text-muted-foreground">文件已发送完毕，正在等待服务端校验并写入存储…</p>
+              )}
+            </>
           )}
         </div>
       )}

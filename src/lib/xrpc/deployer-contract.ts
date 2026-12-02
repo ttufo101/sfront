@@ -359,6 +359,12 @@ export interface DeployItem {
   error: string
   started_at: string
   finished_at: string
+  /** 当前阶段：prepare/probe/config/cert/upload/install/restart/health；空串=尚未开始。 */
+  stage: string
+  /** 进入当前阶段的时间，用于判断「本阶段已持续多久」。 */
+  stage_at: string
+  /** 0~100，仅 upload 阶段有效；-1（或字段缺省）表示本阶段没有百分比。 */
+  progress_pct: number
 }
 export interface DeployBatch {
   batch_id: string

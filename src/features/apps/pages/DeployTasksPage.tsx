@@ -30,6 +30,8 @@ import {
   BATCH_STATUS_LABEL,
   MODE_LABEL,
   MODE_TONE,
+  batchProgress,
+  formatDuration,
   formatShortTime,
   isBatchTerminal,
   taskTone,
@@ -80,7 +82,7 @@ export function DeployTasksPage() {
     <>
       <PageHeader
         title="发布任务"
-        description="部署 / 升级 / 回滚全类型批次。StartDeploy 只写任务表立即返回，前端轮询到终态。"
+        description="部署 / 升级 / 回滚全类型批次。进度按已落地的台数计算（成功 + 失败 + 跳过），剩余时间由已完成项的平均耗时推算，仅作参考。"
         actions={
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className="mr-1 h-4 w-4" /> 刷新
@@ -123,7 +125,7 @@ export function DeployTasksPage() {
               <TableHead>类型</TableHead>
               <TableHead>目标版本</TableHead>
               <TableHead>状态</TableHead>
-              <TableHead>成功 / 失败 / 跳过</TableHead>
+              <TableHead className="w-[190px]">进度</TableHead>
               <TableHead>发起人</TableHead>
               <TableHead>创建时间</TableHead>
               <TableHead>操作</TableHead>
@@ -137,33 +139,53 @@ export function DeployTasksPage() {
                 </TableCell>
               </TableRow>
             )}
-            {batches.map((b) => (
-              <TableRow key={b.batch_id}>
-                <TableCell className="font-mono text-xs">{b.batch_id}</TableCell>
-                <TableCell className="max-w-xs truncate text-xs">{appName(b.app_id)}</TableCell>
-                <TableCell>
-                  <Badge variant={MODE_TONE[b.mode] ?? 'secondary'}>{MODE_LABEL[b.mode] ?? b.mode}</Badge>
-                </TableCell>
-                <TableCell className="font-medium">{b.target_version}</TableCell>
-                <TableCell>
-                  <Badge variant={taskTone(
-                    b.status === 'running' || b.status === 'queued' ? 'running'
-                      : b.status === 'succeeded' ? 'succeeded'
-                        : b.status,
-                  )}>
-                    {BATCH_STATUS_LABEL[b.status] ?? b.status}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-xs">{b.succeeded} / {b.failed} / {b.skipped}（共 {b.total}）</TableCell>
-                <TableCell className="text-xs text-muted-foreground">{b.operator || '—'}</TableCell>
-                <TableCell className="text-xs text-muted-foreground">{formatShortTime(b.created_at)}</TableCell>
-                <TableCell>
-                  <Button size="sm" variant="outline" onClick={() => setTaskBatch(b.batch_id)}>
-                    查看明细
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
+            {batches.map((b) => {
+              const p = batchProgress(b)
+              const running = !isBatchTerminal(b.status)
+              return (
+                <TableRow key={b.batch_id}>
+                  <TableCell className="font-mono text-xs">{b.batch_id}</TableCell>
+                  <TableCell className="max-w-xs truncate text-xs">{appName(b.app_id)}</TableCell>
+                  <TableCell>
+                    <Badge variant={MODE_TONE[b.mode] ?? 'secondary'}>{MODE_LABEL[b.mode] ?? b.mode}</Badge>
+                  </TableCell>
+                  <TableCell className="font-medium">{b.target_version}</TableCell>
+                  <TableCell>
+                    <Badge variant={taskTone(
+                      b.status === 'running' || b.status === 'queued' ? 'running'
+                        : b.status === 'succeeded' ? 'succeeded'
+                          : b.status,
+                    )}>
+                      {BATCH_STATUS_LABEL[b.status] ?? b.status}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={`h-full rounded-full transition-[width] duration-500 ${
+                            (b.failed ?? 0) > 0 ? 'bg-destructive' : 'bg-primary'
+                          }`}
+                          style={{ width: `${p.pct}%` }}
+                        />
+                      </div>
+                      <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {p.done}/{p.total} 台
+                        {running && p.etaMs > 0 && ` · 约剩 ${formatDuration(p.etaMs)}`}
+                        {!running && ` · 失败 ${b.failed} / 跳过 ${b.skipped}`}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{b.operator || '—'}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{formatShortTime(b.created_at)}</TableCell>
+                  <TableCell>
+                    <Button size="sm" variant="outline" onClick={() => setTaskBatch(b.batch_id)}>
+                      查看明细
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       </Card>

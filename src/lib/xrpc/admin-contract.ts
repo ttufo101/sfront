@@ -475,12 +475,31 @@ export interface UpdateFeedbackStatusResponse {
 }
 
 // ---- Login 契约（starland.Login）----
+// 对齐 login.proto LoginResponse。注意：设备数达到上限时后端**不签发 token**，
+// 而是返回 requires_device_replacement=true + devices 列表，客户端须让用户挑一台旧设备后
+// 带 replace_device_id 重新登录。此前前端漏掉这组字段，把「无 token 的响应」当成登录成功，
+// 于是存了一个空 token 会话，页面一路 401 "token is missing"。
+export interface LoginBoundDevice {
+  device_id?: string
+  deviceId?: string
+  device_type?: string
+  deviceType?: string
+  last_login_at?: string | number
+  lastLoginAt?: string | number
+}
+
 export interface LoginResponse {
   uid: string
   access_token: string
   refresh_token: string
   access_expire_at: string // int64 秒级字符串
   refresh_expire_at: string // int64 秒级字符串
+  /** 字段名同时兼容 protojson 的 camelCase 与显式 json_name 的 snake_case */
+  requires_device_replacement?: boolean
+  requiresDeviceReplacement?: boolean
+  max_devices?: number | string
+  maxDevices?: number | string
+  devices?: LoginBoundDevice[]
 }
 
 // ---- 订单管理（Admin.ListOrders / GetOrderDetail / RetryOrderFulfillment）----

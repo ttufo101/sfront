@@ -26,7 +26,7 @@ export interface XrpcResponseEnvelope<T = unknown> {
   data: T
 }
 
-export type XrpcErrorKind = 'business' | 'network' | 'timeout' | 'cancel' | 'shape'
+export type XrpcErrorKind = 'business' | 'network' | 'timeout' | 'cancel' | 'shape' | 'auth'
 
 export class XrpcError extends Error {
   code: number
