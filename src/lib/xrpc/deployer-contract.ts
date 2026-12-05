@@ -190,7 +190,6 @@ export interface GetTaskLogResponse {
 // TLS 证书是应用级可选资产，不随版本变化：只登记 file_id + sha256，明文只在
 // 文件服务的 deployer-secrets/ 前缀，worker 部署时按 sha256 校验后写入 conf/server.{crt,key}。
 
-export type ServiceType = string
 export type DeployMode = 'install' | 'upgrade' | 'rollback'
 
 /** 应用级 TLS 证书对元数据；接口永不回传证书 / 私钥内容。 */

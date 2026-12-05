@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "check:gateway": "node tools/check-gateway-boundary.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

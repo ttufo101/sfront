@@ -71,24 +71,10 @@ export function getAccessToken(): string | null {
   return getSession()?.accessToken ?? null
 }
 
-function decodeJwtRole(token: string): string | null {
-  const p = decodeJwtPayload(token)
-  const role = p?.['role']
-  return typeof role === 'string' ? role : null
-}
-
-/**
- * 管理员角色判定（占位实现，保证流程跑通）：
- * - role === 'admin' → 是
- * - role === 'user'  → 否
- * - 无 role 声明     → 默认视为管理员（待后端在 JWT 中明确下发 role 后替换）
- */
-export function isAdmin(token: string): boolean {
-  const role = decodeJwtRole(token)
-  if (role === 'user') return false
-  if (role === 'admin') return true
-  return true
-}
+// 授权判定不放在前端：
+// 登录服务签发的 access token 只有 UserId / TokenType，没有 role 声明，
+// 前端无从判断角色；且后端已把管理员校验做在「签发前」（入口闸门）和「每个 RPC」
+// 两处。前端只负责「有没有会话」，任何界面级的角色判断都是假的，故不提供。
 
 // ---- Token 解码 / 诊断（不校验签名，仅读 exp / UserId） ----
 export function decodeJwtPayload(token: string): Record<string, unknown> | null {

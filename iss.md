@@ -1,5 +1,11 @@
 # Starland 管理后台 — 生产部署配置记录
 
+> **2026-12-04 更新**：本文下方为历史部署记录。当前入口架构为 OpenResty `/startlandapi` → HY `wigatewayin:12001`（后台和中转，明文 JSON Body），`/csapi` → HY `gatewaycs:12002`（Silent C 端，X25519/HKDF/AES-GCM）。后台静态站仍在 TG `/opt/starland-admin-web`；`/api/v1` 上传、OSS URL 下载保持独立。更名后的实际目录、systemd 名称和新入口上线状态由后端部署记录确认，勿直接套用旧 `gateway` 命令。方法与鉴权边界见 [gateway-protocol.md](gateway-protocol.md)。
+
+> **最终实测状态（2026-12-04）**：`starland-wigatewayin.service` 已 active，ExecStart 使用 `/opt/wigatewayin/wigatewayin`，运行配置为 `/opt/wigatewayin/conf/config.yaml`；TG OpenResty 精确 `/startlandapi` location 已转发 12001。新进程本机和公网 HTTPS 的后台 31 个查询方法无 JWT 均为 JSON 401。gatewaycs 12002 网络已通，主会话回传公网 HTTPS 的真实 Dart initial/resume、CheckUpdate、匿名 GetPlans 的 AEAD 401 解密均成功。主会话核查安全组来源仍为 `0.0.0.0/0`，待收紧到 `106.52.77.108/32` 并复测。后台角色身份验证边界见协议文档；当前后台无需重新部署静态文件。
+
+> **最终部署授权边界（主会话回传）**：wigatewayin 建立可信 WI audience；Login 对 WI Login / RefreshToken 在签发/刷新令牌前检查启用管理员。外部 `xmd-*` metadata 丢弃，前端信封不变。后端现场 Admin 普通用户 401 / 启用管理员 200、CS 普通用户 JWT GetDevices initial/resume、节点在线已回传通过；完整密码登录与禁用管理员线上验证仍未完成，不将源码策略当作这两项已实测。
+
 > 记录日期：2026-09-22
 > 范围：前端构建/部署、openresty、admin、fileupload、MinIO 的当前线上配置与链路。
 

@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Eye, Plus, RefreshCw, Rocket, RotateCcw, UploadCloud } from 'lucide-react'
 import { PageHeader } from '@/components/common/PageHeader'
+import { CopyableText } from '@/components/common/CopyableText'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -321,7 +322,9 @@ export function AppDetailPage() {
                         onChange={() => toggle(d.node_id)}
                       />
                     </TableCell>
-                    <TableCell className="font-mono text-xs">{d.public_ip}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <CopyableText value={d.public_ip} label="IP " />
+                    </TableCell>
                     <TableCell>{d.display_name || '-'}</TableCell>
                     <TableCell>{SERVICE_TYPE_LABEL[d.node_type] ?? d.node_type}</TableCell>
                     <TableCell className="font-medium">{d.current_version || '—'}</TableCell>

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { useXrpcQuery, useXrpcMutation } from '@/lib/xrpc/hooks'
 import { formatTimestamp, formatBytes, toNumberSafe } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { cn, uuidV4 } from '@/lib/utils'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -189,12 +189,6 @@ function EntitlementPanel({ user }: { user: UserInfo }) {
     [user.email],
   )
 
-  // 生成稳定幂等键：优先用原生 crypto.randomUUID，降级用随机串
-  const genId = () =>
-    typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2) + Date.now().toString(36)
-
   const planOptions = plansQ.data?.plans ?? []
 
   const doGrant = async () => {
@@ -204,7 +198,7 @@ function EntitlementPanel({ user }: { user: UserInfo }) {
       const r = await grantMut.mutateAsync({
         email: grantEmail,
         plan_id: grantPlan,
-        client_request_id: genId(),
+        client_request_id: uuidV4(),
         operation_reason: grantReason,
       })
       toast.success(`已发放，订单号 ${r.order_no}`)
@@ -233,7 +227,7 @@ function EntitlementPanel({ user }: { user: UserInfo }) {
     try {
       await updateMut.mutateAsync({
         ...payload,
-        client_request_id: genId(),
+        client_request_id: uuidV4(),
         operation_reason: updReason,
       })
       toast.success('订阅已更新')
@@ -249,7 +243,7 @@ function EntitlementPanel({ user }: { user: UserInfo }) {
     try {
       const r = await revokeMut.mutateAsync({
         order_no: revokeNo,
-        client_request_id: genId(),
+        client_request_id: uuidV4(),
         operation_reason: revokeReason,
       })
       toast.success(r.already_revoked ? '该权益此前已撤销' : '已撤销权益')

@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useNow } from '@/lib/hooks/useNow'
+import { CopyableText } from '@/components/common/CopyableText'
 import {
   Dialog,
   DialogContent,
@@ -208,7 +209,9 @@ export function TaskDetailDialog({ batchId, onClose }: Props) {
                 )}
                 {(batch?.items ?? []).map((it) => (
                   <TableRow key={it.task_id}>
-                    <TableCell className="font-mono text-xs">{it.public_ip || it.node_id}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <CopyableText value={it.public_ip || it.node_id} label="节点地址" />
+                    </TableCell>
                     <TableCell className="text-xs">{it.from_version || '—'} → {it.to_version}</TableCell>
                     <TableCell>
                       <Badge variant={taskTone(it.status)}>

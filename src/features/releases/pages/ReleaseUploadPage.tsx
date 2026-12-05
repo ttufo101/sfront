@@ -1,7 +1,7 @@
 // 发布新版本页（/releases/new）：选择平台 → 选择安装包 → 计算 SHA-256/大小 → 填写版本元数据 → 上传(进度) → 调 Admin 发布。
 
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -28,7 +28,9 @@ import {
   UploadTiming,
   uploadAppRelease,
 } from '@/lib/upload/fileApi'
-import { publishAppVersion } from '@/features/releases/api/releases'
+import { getAppVersion, publishAppVersion, savePendingAppVersion } from '@/features/releases/api/releases'
+import { clearUploadRecovery, readUploadRecovery, saveUploadRecovery } from '@/features/releases/api/pendingUploadRecovery'
+import type { AppVersionRelease, PublishAppVersionRequest } from '@/lib/xrpc/admin-contract'
 import { XrpcError } from '@/lib/xrpc/types'
 import { formatBytes } from '@/lib/format'
 
@@ -61,7 +63,10 @@ function packageTypeLabel(types: string[]): string {
 
 export function ReleaseUploadPage() {
   const navigate = useNavigate()
-  const [platform, setPlatform] = useState('android')
+  const [searchParams] = useSearchParams()
+  const releaseId = searchParams.get('release_id') ?? ''
+  const [recovery] = useState(() => releaseId ? null : readUploadRecovery())
+  const [platform, setPlatform] = useState(recovery?.platform ?? 'android')
   const allowedTypes = PLATFORM_PACKAGE[platform]
   const fileAccept = allowedTypes.map((t) => `.${t}`).join(',')
   const fileLabel = packageTypeLabel(allowedTypes)
@@ -70,18 +75,105 @@ export function ReleaseUploadPage() {
   const [sha256, setSha256] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState('')
 
-  const [latestVersion, setLatestVersion] = useState('')
-  const [buildNumber, setBuildNumber] = useState('')
-  const [minimumVersion, setMinimumVersion] = useState('')
-  const [updateTitle, setUpdateTitle] = useState('')
-  const [updateDescription, setUpdateDescription] = useState('')
+  const [latestVersion, setLatestVersion] = useState(recovery?.latest_version ?? '')
+  const [buildNumber, setBuildNumber] = useState(recovery?.build_number ?? '')
+  const [minimumVersion, setMinimumVersion] = useState(recovery?.minimum_version ?? '')
+  const [updateTitle, setUpdateTitle] = useState(recovery?.update_title ?? '')
+  const [updateDescription, setUpdateDescription] = useState(recovery?.update_description ?? '')
+  const [publishRequestId, setPublishRequestId] = useState(() => recovery?.client_request_id ?? uuidV4())
+  const [pendingSaved, setPendingSaved] = useState(false)
+  const [savingPending, setSavingPending] = useState(false)
+  const [loadingPending, setLoadingPending] = useState(!!releaseId)
+  const [loadError, setLoadError] = useState('')
 
   const [progress, setProgress] = useState<number | null>(null)
   // 安装包是否已成功上传到文件服务：一旦上传完成，上传按钮即置灰，防止重复上传/重复发布。
-  const [uploaded, setUploaded] = useState(false)
-  const [uploadResult, setUploadResult] = useState<AppReleaseUploadResult | null>(null)
+  const [uploaded, setUploaded] = useState(!!recovery)
+  const [uploadResult, setUploadResult] = useState<AppReleaseUploadResult | null>(() => recovery ? {
+    file_id: recovery.file_id, file_kind: 'app-release', filename: recovery.file_name,
+    size: Number(recovery.package_size_bytes), sha256: recovery.package_sha256, created_at: '', request_id: '',
+  } : null)
   const [uploading, setUploading] = useState(false)
   const [publishing, setPublishing] = useState(false)
+
+  useEffect(() => {
+    if (!releaseId) return
+    let cancelled = false
+    setLoadingPending(true)
+    setLoadError('')
+    getAppVersion(releaseId).then(({ release }) => {
+      if (cancelled) return
+      if (release.status !== 'pending') {
+        toast.info('该版本已完成发布，请在列表查看')
+        navigate('/releases', { replace: true })
+        return
+      }
+      restoreRelease(release)
+    }).catch((err: Error) => { if (!cancelled) setLoadError(err.message) })
+      .finally(() => { if (!cancelled) setLoadingPending(false) })
+    return () => { cancelled = true }
+  }, [releaseId, navigate])
+
+  function restoreRelease(release: AppVersionRelease) {
+    setPlatform(release.platform)
+    setLatestVersion(release.latest_version)
+    setBuildNumber(String(release.build_number))
+    setMinimumVersion(release.minimum_version)
+    setUpdateTitle(release.update_title)
+    setUpdateDescription(release.update_description)
+    setPublishRequestId(release.client_request_id)
+    setUploadResult({ file_id: release.file_id, file_kind: 'app-release', filename: release.file_name,
+      size: Number(release.package_size_bytes), sha256: release.package_sha256, created_at: '', request_id: '' })
+    setUploaded(true)
+    setPendingSaved(true)
+  }
+
+  function validateVersion(): boolean {
+    const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+    if (!versionPattern.test(latestVersion.trim())) {
+      toast.error('请先填写版本号，例如 1.1.34')
+      return false
+    }
+    if (!Number.isSafeInteger(Number(buildNumber)) || Number(buildNumber) <= 0) {
+      toast.error('请先填写正整数构建号')
+      return false
+    }
+    if (minimumVersion.trim() && !versionPattern.test(minimumVersion.trim())) {
+      toast.error('最低版本格式应为 major.minor.patch')
+      return false
+    }
+    return true
+  }
+
+  function makeRequest(upload: AppReleaseUploadResult): PublishAppVersionRequest {
+    return {
+      file_id: upload.file_id, platform, latest_version: latestVersion.trim(),
+      build_number: String(Number(buildNumber)), minimum_version: minimumVersion.trim() || '0.0.0',
+      update_title: updateTitle.trim(), update_description: updateDescription.trim(),
+      client_request_id: publishRequestId, expected_release_id: '', file_name: upload.filename,
+      package_size_bytes: String(upload.size), package_sha256: upload.sha256,
+      package_type: getPackageType(upload.filename),
+    }
+  }
+
+  async function persistPending(upload: AppReleaseUploadResult): Promise<void> {
+    const request = makeRequest(upload)
+    saveUploadRecovery(request)
+    setSavingPending(true)
+    try {
+      const { release } = await savePendingAppVersion(request)
+      setPendingSaved(true)
+      clearUploadRecovery()
+      navigate(`/releases/new?release_id=${encodeURIComponent(release.release_id)}`, { replace: true })
+      toast.success('已保存为待发布，可稍后从版本列表继续发布')
+    } catch (err) {
+      toast.error(`文件已上传，但待发布登记失败：${(err as Error).message}`, {
+        description: '无需重复上传，点击“重试保存待发布”。此浏览器已尽量保留上传收据。',
+      })
+    } finally {
+      setSavingPending(false)
+    }
+  }
 
   const onFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
@@ -120,6 +212,7 @@ export function ReleaseUploadPage() {
 
   // 步骤一：仅上传安装包到文件服务。上传成功后即置灰上传按钮，避免重复上传/重复发布。
   const onUpload = async () => {
+    if (!validateVersion()) return
     if (!file) {
       toast.error('请先选择安装包文件')
       return
@@ -149,9 +242,10 @@ export function ReleaseUploadPage() {
       setUploadResult(upload)
       setUploaded(true)
       const timingDesc = describeTiming(timingBox.value)
-      toast.success('安装包上传完成，可点击下方「发布版本」', {
+      toast.success('安装包上传完成，正在保存待发布记录', {
         description: timingDesc,
       })
+      await persistPending(upload)
     } catch (err) {
       // 上传失败：保持未上传态，允许重试；进度条一并清掉，避免残留半截进度
       setUploaded(false)
@@ -189,42 +283,18 @@ export function ReleaseUploadPage() {
   // 步骤二：登记并发布已上传的安装包。仅当上传完成后可用。
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!uploadResult) {
-      toast.error('请先上传安装包')
+    if (!uploadResult || !pendingSaved) {
+      toast.error('请先上传安装包并保存待发布记录')
       return
     }
-    const actualPackageType = getPackageType(uploadResult.filename)
-    if (!/^\d+\.\d+\.\d+$/.test(latestVersion.trim())) {
-      toast.error('版本号格式应为 major.minor.patch，例如 1.2.3')
-      return
-    }
-    const bn = Number(buildNumber)
-    if (!Number.isInteger(bn) || bn <= 0) {
-      toast.error('构建号必须为正整数')
-      return
-    }
+    if (!validateVersion()) return
     setPublishing(true)
     try {
       // 单人发布场景：后端 PublishAppRelease 已移除 expected_release_id 乐观锁校验，
       // 不再需要发布前预取"当前版本"；仅由 client_request_id 幂等 + 构建号/版本兜底保证安全。
 
-      const res = await publishAppVersion({
-        file_id: uploadResult.file_id,
-        platform,
-        latest_version: latestVersion.trim(),
-        build_number: String(bn),
-        minimum_version: minimumVersion.trim(),
-        update_title: updateTitle.trim(),
-        update_description: updateDescription.trim(),
-        client_request_id: uuidV4(),
-        expected_release_id: '', // 后端已移除发布乐观锁校验，该字段不再参与判定，传空即可
-        // 文件服务不再回查，以下元信息须由前端从上传结果转发给 admin。
-        // 注意：文件服务实际响应不含 package_type，须用实际文件扩展名推导。
-        file_name: uploadResult.filename,
-        package_size_bytes: String(uploadResult.size),
-        package_sha256: uploadResult.sha256,
-        package_type: actualPackageType,
-      })
+      const res = await publishAppVersion(makeRequest(uploadResult))
+      clearUploadRecovery()
       toast.success(`已发布 ${res.release.latest_version}（${res.release.platform}）`)
       navigate('/releases')
     } catch (err) {
@@ -252,14 +322,20 @@ export function ReleaseUploadPage() {
   return (
     <>
       <PageHeader
-        title="发布新版本"
-        description="上传客户端安装包到文件服务，并在 Admin 登记版本号/构建号/发布说明后发布为生效版本。"
+        title={uploaded ? '继续发布版本' : '发布新版本'}
+        description="填写版本号和构建号后上传，上传成功自动保存为待发布；确认发布后才对客户端生效。"
         actions={
-          <Button variant="outline" onClick={() => navigate('/releases')}>
+          <Button variant="outline" disabled={uploading || savingPending || publishing} onClick={() => navigate('/releases')}>
             返回
           </Button>
         }
       />
+
+      {loadingPending || loadError ? (
+        <Card className="max-w-2xl"><CardContent className="pt-6 text-sm">
+          {loadingPending ? '正在恢复待发布版本…' : `恢复失败：${loadError}。请返回列表重试。`}
+        </CardContent></Card>
+      ) : <>
 
       <Card className="max-w-2xl">
         <CardHeader>
@@ -269,7 +345,7 @@ export function ReleaseUploadPage() {
           <form onSubmit={onSubmit} className="space-y-4">
           <div className="space-y-2">
             <Label>平台 / 包类型</Label>
-            <Select value={platform} onValueChange={onPlatformChange} disabled={uploading || publishing}>
+            <Select value={platform} onValueChange={onPlatformChange} disabled={uploaded || uploading || publishing || savingPending}>
               <SelectTrigger>
                 <SelectValue placeholder="选择平台" />
               </SelectTrigger>
@@ -284,14 +360,14 @@ export function ReleaseUploadPage() {
           <div className="space-y-2">
             <Label htmlFor="release-file">安装包文件（{fileLabel}）</Label>
             <div className="flex items-center gap-3">
-              <Input id="release-file" type="file" accept={fileAccept} onChange={onFileChange} disabled={uploading || publishing} className="flex-1" />
+              <Input id="release-file" type="file" accept={fileAccept} onChange={onFileChange} disabled={uploaded || uploading || publishing || savingPending} className="flex-1" />
               {/* 上传按钮：安装包一旦上传成功即置灰（uploaded=true），防止重复上传/重复发布；
                   上传中或发布登记中同样禁用。 */}
               <Button
                 type="button"
                 variant="secondary"
                 onClick={onUpload}
-                disabled={!file || uploading || uploaded || publishing}
+                disabled={!file || uploading || uploaded || publishing || savingPending}
               >
                 {uploadButtonLabel}
               </Button>
@@ -323,7 +399,13 @@ export function ReleaseUploadPage() {
             )}
             {uploaded && (
               <div className="space-y-0.5 text-xs text-success">
-                <div>上传完成</div>
+                <div>{pendingSaved ? '待发布：文件已保存，尚未对客户端生效' : savingPending ? '上传完成，正在保存待发布记录…' : '文件已上传，待发布记录尚未保存'}</div>
+                {uploadResult && <div>{uploadResult.filename} · {formatBytes(uploadResult.size)}</div>}
+                {!pendingSaved && !savingPending && uploadResult && (
+                  <Button type="button" variant="outline" size="sm" onClick={() => { if (validateVersion()) void persistPending(uploadResult) }}>
+                    重试保存待发布
+                  </Button>
+                )}
                 {uploadResult?.request_id && (
                   <div className="break-all text-muted-foreground">request_id：{uploadResult.request_id}</div>
                 )}
@@ -339,7 +421,7 @@ export function ReleaseUploadPage() {
                 placeholder="1.2.3"
                 value={latestVersion}
                 onChange={(e) => setLatestVersion(e.target.value)}
-                disabled={publishing}
+                disabled={publishing || uploading || savingPending}
               />
             </div>
             <div className="space-y-2">
@@ -351,7 +433,7 @@ export function ReleaseUploadPage() {
                 placeholder="1042"
                 value={buildNumber}
                 onChange={(e) => setBuildNumber(e.target.value)}
-                disabled={publishing}
+                disabled={publishing || uploading || savingPending}
               />
             </div>
           </div>
@@ -363,7 +445,7 @@ export function ReleaseUploadPage() {
               placeholder="1.0.0"
               value={minimumVersion}
               onChange={(e) => setMinimumVersion(e.target.value)}
-                disabled={publishing}
+                disabled={publishing || uploading || savingPending}
             />
           </div>
 
@@ -374,7 +456,7 @@ export function ReleaseUploadPage() {
               placeholder="例如：稳定性与性能优化"
               value={updateTitle}
               onChange={(e) => setUpdateTitle(e.target.value)}
-                disabled={publishing}
+                disabled={publishing || uploading || savingPending}
             />
           </div>
 
@@ -385,17 +467,18 @@ export function ReleaseUploadPage() {
               placeholder="本次更新的主要内容…"
               value={updateDescription}
               onChange={(e) => setUpdateDescription(e.target.value)}
-              disabled={publishing}
+              disabled={publishing || uploading || savingPending}
               rows={4}
             />
           </div>
 
-          <Button type="submit" className="w-full" disabled={!uploaded || publishing || uploading}>
+          <Button type="submit" className="w-full" disabled={!pendingSaved || publishing || uploading || savingPending}>
             {publishing ? '发布中…' : '发布版本'}
           </Button>
           </form>
         </CardContent>
       </Card>
+      </>}
     </>
   )
 }

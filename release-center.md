@@ -1,5 +1,7 @@
 # 应用发布中心 — 需求与设计定稿
 
+> **2026-12-04 网关边界**：本前端继续使用 `wigatewayin :12001/startlandapi` 的明文 JSON Body（HTTPS 保持）；`gatewaycs :12002/csapi` 及其 Body 加密只属于 Silent C 端。Deployer 与 Admin 管理方法、文件上传和 OSS 下载协议保持，详见本文 §16 与 `gateway-protocol.md`。
+
 > 状态：**S1–S5 已实施并完成真实下发验证**（2026-11-14，见 §12.4）；落地节点 `InitNodeIdentity` 机制已退役（§3.8 / §12.5）。**2026-11-15 起执行统一化改造，当前唯一有效方案见 §13**；§1–§12 中与 §13 冲突者以 §13 为准，历史决策保留供追溯。**§13 全链路（含控制面上线、护栏、S4 四台在线迁移、批次验收）已于 2026-11-15 17:50 全部完成，见 §13.14。** **2026-11-16 起落地出口声明式改造见 §14；S0–S7 已于 2026-11-17 全部完成，执行记录与验收证据见 §14.7。**
 > 事实源：本文件 + `src/lib/xrpc/*-contract.ts` + `proto/starland/deployer.proto` + `prototype/app-release-prototype.html`。页面不得自维护第二套方法清单。
 > 全局约束（2026-11-15 修订）：当前为开发调试阶段，**需要考虑旧版本兼容（迁移期，范围见 §13.7）**、**不做旧版本备份**、**可以删除无效代码**。原「不做旧版本兼容」约定作废。
@@ -864,16 +866,16 @@
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| 端口池 | `26019-26078`（60 个，可配置） | listener 与规则**全池预开**；未分配端口的规则指向 `REJECT`，避免落到 `MATCH,DIRECT` 意外直连 |
+| 端口池 | `26019-26078`（60 个，可配置） | listener **全池预开**（范围一条）；规则表**只为已声明出口写行**，池内空闲端口不写行，由末尾 `MATCH,REJECT` 兜底。**兜底必须是 `REJECT` 不能是 `DIRECT`**，否则空闲端口会成为开放直连出口 |
 | `landing_port` | `26019` | 配置项，不写死在代码里；落地 hysteria 只听此端口 |
 | 中转 outbound | 每台 live 落地节点 1 条 `hy2-<node_id>` | `server=public_ip`、`port=26019`、共享口令、`skip-cert-verify=true`、`alpn=[h3]` |
 | 中转 listener | 全池 1 条 `anytls-in`（`port: 26019-26078`） | 范围 listener 内每个 socket 自带 `InPort`；证书固定 `conf/server.crt` / `conf/server.key`；端口池不连续时可用 `26019-26020,26025,...` 写法 |
-| 中转规则 | 池内每端口 1 条 `IN-PORT,<port>,<outbound>` | 已分配 → `hy2-<node_id>`；未分配 → `REJECT`；末尾 `MATCH,DIRECT`。**与 `listing_status` 无关**；同一落地节点占连续端口时可合并为一条范围规则 |
+| 中转规则 | **每个已声明出口 1 条** `IN-PORT,<port>,hy2-<node_id>` + 末尾 1 条 `MATCH,REJECT` | 规则行数 = 出口数 + 1。池内未声明端口**不写行**（12-03 前是逐端口写 `REJECT` 占位，60 条里 57 条是噪声，且删除出口时该行回落成 `REJECT`，容易被误读成「删除产生拒绝规则」）。按 port 升序、字节确定性输出。**与 `listing_status` 无关**（下架出口仍写 `hy2-`，链路保留到删除） |
 | 客户端 | 只注入 `listed` 出口 | `proxies[]` + `Proxy` / `自动选择` / `故障转移` 三个策略组引用（11-17 16:00 起，见 §14.10）；按 port 升序、字节确定性输出 |
 | 上下架 | 只改客户端可见性 | 不改中转规则、不发批次 |
 | 增删出口 / 增删落地节点 | 改中转规则 | 走半自动流水线发 `config_only` 批次 |
 
-**dry-run 断言**：客户端端口集 ⊆ 规则端口集 == 池端口集；listener 端口集 == 池端口集；outbound 数 == live 落地节点数；所有 IP 来自台账；无重名；两次渲染字节一致。断言失败拒绝发布。
+**dry-run 断言**：客户端端口集 ⊆ 规则端口集 ⊆ 池端口集；listener 端口集 == 池端口集；规则最后一条必须是 `MATCH,REJECT`（出现 `MATCH,DIRECT` 直接判失败）；outbound 数 == live 落地节点数；所有 IP 来自台账；无重名；两次渲染字节一致。断言失败拒绝发布。
 
 ### 14.4 防火墙边界（用户明确人工处理）
 
@@ -907,21 +909,21 @@
 |---|---|---|
 | S0 | mihomo fork 源码核查 `InPort` 语义 | 定稿「1 条范围 listener + `IN-PORT`」，推翻「60 条独立 listener + `IN-NAME`」（§14.2） |
 | S2 | proto + DB + RPC 重建 | 删 `SetNodeListing` / `proxy_name` 主键，新增 `ListProxyOutlets`、`SetOutletListing`、`Get/UpdateProxyRuntimeConfig`、`Preview/PublishProxyChange` 六个 RPC；`t_proxy_outlet` 以 `port` 为主键，新增单行表 `t_proxy_runtime_config`，`t_app_version` 加 `config_only` / `config_inline`；`t_admin_proxy_config.content` 换成 21,191 B 客户端基础模板（静态头 + `proxies: []` + `Proxy`/`urltest`/`flback` 骨架 + 原 564 行 rules tail）；网关方法白名单与 admin 直连 `starland.deployer.com` 配置同步 |
-| S3 | `libs/proxyrender` | 纯函数 `Render` / `InjectClient` / `Validate`，不读 DB、不访问网络；两次渲染字节确定性自检 + sha256 digest；单测覆盖 60 池、未分配端口 `REJECT`、输入顺序无关、坏输入拒绝、`InjectClient` 保留策略组静态引用 |
-| S4 | `config_only` 版本 | `CreateAppVersion` 从 stable 继承 ELF 四字段、内联配置全文入库；worker 跳过 `Fetch(bin)` 与写 ELF，只写配置 + 重启；证书对下发、`setup.sh` 渲染、基线探测、健康检查全部保留 |
+| S3 | `libs/proxyrender` | 纯函数 `Render` / `InjectClient` / `Validate`，不读 DB、不访问网络；两次渲染字节确定性自检 + sha256 digest；单测覆盖 60 池、未声明端口**不写规则行且落到 `MATCH,REJECT`**、规则末尾禁止出现 `MATCH,DIRECT`、输入顺序无关、坏输入拒绝、`InjectClient` 保留策略组静态引用 |
+| S4 | `config_only` 版本 | `CreateAppVersion` 从 stable 继承 ELF 四字段、内联配置全文入库；worker 跳过 `Fetch(bin)` 与写 ELF，只写配置 + 生效（**14.14 起优先热重载，不支持才回退停服重启**）；证书对下发、`setup.sh` 渲染、基线探测、健康检查全部保留 |
 | S5 | `GetLinks` 每次渲染 | 直连探针：`decoded=24866B anytls_proxies=6 rules=616 placeholders_left=false`，6 个 listed 出口的 `server`/`password`/`sni` 均按声明生成 |
 | S6 | 门户前端 | 出口页改「本地草稿 → diff 预览 → 人工确认发布 → 批次轮询」；代理配置页改「客户端基础模板」编辑器；`tsc --noEmit` + `vite build` 通过，dist 发布至 develop-tg 并 reload openresty |
 | S1 + 首次发布 | `PreviewProxyChange` → `PublishProxyChange` | digest `c67dca25…`；声明无变化（首次只是把新渲染形态推下去）；生成 mihomo / hysteria 两个 `config_only` 版本并各发一个批次（`B-3c442f16…`、`B-dc348ee2…`），5 台全部 `succeeded` + `health=passed` |
 
-**数据面验收**：2 台中继均为 `port: 26019-26078` 1 条范围 listener、60 条 `IN-PORT` 规则、60 个 TCP socket 在听、`starland-mihomo.service` active；mihomo `/proxies` 能解析 3 个 `hy2-*` outbound（全部 `port: 26019`）。3 台落地机均 `listen: ':26019'`、仅 1 个 UDP socket、active。`hysteria` 重启自清大部分 `hysteria_*` nft redirect 表，剩余 2 台各 1 张 ip6 残留表已手动 `nft delete table` 清除；**ufw 全程只读、未做任何修改**。
+**数据面验收**（11-17 时点：60 条 `IN-PORT`；12-03 起改为「已声明出口各一行 + 末尾 `MATCH,REJECT`」，规则数 = 出口数 + 1，监听 socket 数不变仍是整池 60 个）：2 台中继均为 `port: 26019-26078` 1 条范围 listener、60 个 TCP socket 在听、`starland-mihomo.service` active；mihomo `/proxies` 能解析 3 个 `hy2-*` outbound（全部 `port: 26019`）。3 台落地机均 `listen: ':26019'`、仅 1 个 UDP socket、active。`hysteria` 重启自清大部分 `hysteria_*` nft redirect 表，剩余 2 台各 1 张 ip6 残留表已手动 `nft delete table` 清除；**ufw 全程只读、未做任何修改**。
 
 **S7 四场景 + 回滚演练**（均为真实批次，非仅 dry-run）：
 
 | 场景 | 操作 | 结果 |
 |---|---|---|
 | 新增落地节点 | 台账插 UAT 假节点后 dry-run | 渲染自动多 1 条 `hy2-*` outbound；fixture 已即时删除，无残留 |
-| 池内新增出口 | 新增 `26025`（默认 delisted）并发布 | 两台中继新增 `IN-PORT,26025,REJECT`；上架后 `GetLinks` 增 1 个出口 |
-| 删除出口 | 移除 `26025` 并发布 | 规则回到未分配 `REJECT`，订阅收敛回 6 个出口 |
+| 池内新增出口 | 新增 `26025`（默认 delisted）并发布 | 两台中继新增 `IN-PORT,26025,hy2-<node>`（**下架不影响规则，见 §14.8 语义澄清**）；上架后 `GetLinks` 增 1 个出口 |
+| 删除出口 | 移除 `26025` 并发布 | 该行从规则表消失、落到末尾 `MATCH,REJECT`，订阅收敛回 6 个出口 |
 | 扩池 | 运行参数改 `26019-26219` 并发布 | 两台中继 201 个 socket + 201 条规则；验收后复位回 60 端口池并再发批次 |
 | 回滚 | 单台中继 `v6 → v3`（rollback）→ `v3 → v6`（upgrade） | 配置随版本切换；恢复后两台配置 sha 一致、均 active |
 
@@ -949,11 +951,11 @@
 | 动作 | DB | 中转 `IN-PORT` 规则 | 客户端订阅 | 是否发批次 |
 |---|---|---|---|---|
 | 「下架」`SetOutletListing` | 行保留，仅改 `listing_status` | **不变** —— `buildRelay` 用 `byPort`（所有声明，不看 `Listed`）生成规则，端口仍转发到落地机 | 该出口不再注入（GetLinks 每次渲染，即时生效） | 否，`RelayDigest`/`LandingDigest` 都是配置内容的 sha256，不受 `Listed` 影响 |
-| 「删除声明」`PublishProxyChange` 草稿删行 | `ReplaceProxyOutlets` 事务内 `DELETE FROM t_proxy_outlet` 全表清空 + 只 INSERT 保留项，**物理删除** | 端口规则变 `IN-PORT,<port>,REJECT`，旧客户端也连不上 | 不再出现 | 是，`RelayDigest` 变化 → 1 个 mihomo `config_only` 批次；落地配置不含 outlets，不发落地批次 |
+| 「删除声明」`PublishProxyChange` 草稿删行 | `ReplaceProxyOutlets` 事务内 `DELETE FROM t_proxy_outlet` 全表清空 + 只 INSERT 保留项，**物理删除** | 该端口的 `IN-PORT` 行**整行消失**，流量落到末尾 `MATCH,REJECT`（12-03 前是写成 `IN-PORT,<port>,REJECT` 占位），旧客户端也连不上 | 不再出现 | 是，`RelayDigest` 变化 → 1 个 mihomo `config_only` 批次；落地配置不含 outlets，不发落地批次 |
 
 因此**下架 ≠ 关闭链路**：软下架后已保存旧配置的客户端仍能连。要真正切断必须删声明。另注意 `PublishProxyChange` 的总 `Digest` 含 `canonicalOutlets`（带 `Listed`），但发布判定用的是分项 `RelayDigest`/`LandingDigest`，所以软下架即使走发布也不会产生批次。
 
-**本次执行**（删 `26019 SG:Singapore` / `26021 CA:Canada` / `26023 NL:Netherlands` / `26024 FR:France`）：
+**本次执行**（删 `26019 SG:Singapore` / `26021 CA:Canada` / `26023 NL:Netherlands` / `26024 FR:France`）。以下为 11-17 时点快照，**规则表形态已在 12-03 变更**（改为「已声明端口各一行 + 末尾 `MATCH,REJECT`」，见 §14.3），故 `rule_count=60`、`IN-PORT,<port>,REJECT` 等描述仅代表当时：
 
 1. 零写 dry-run：`current=7 keep=3`、diff 恰好 4 条 `-` 无其它改动、4 个端口规则预览为 `IN-PORT,<port>,REJECT`、`landing_digest=160ccc26…` 与线上一致（不发落地批次）、`relay_digest` 由 `50f0de31…` 变 `53803f6a…`（需发中转批次）。
 2. 确认发布：`client_request_id=del-outlets-1117-1`，生成 mihomo `config_only` 版本 `v8`、批次 `B-b795e1ec634135cf06e3295c`，`succeeded 2/2 + health=passed`；`revision 9→10`。
@@ -1073,7 +1075,101 @@
 
 **验证**：`go test -count=1 ./...` 全绿 → `make build` → `/opt/admin/admin.new` → `mv -f` → `/opt/admin/setup.sh restart`（`starland-admin active`）。临时插入一条 `allow_fallback=1` 测试行后，delist 门禁 SQL 与删除门禁 SQL **都返回该 uid**，随即清理（表恢复 0 行）。一次性 gRPC 探针：`PreviewProxyChange ok=true errors=[]`、`relay_digest=53803f6a…` / `landing_digest=160ccc26…` 与线上一致（零批次）；`PublishProxyChange` 带不存在的 node_id 被拒且明确报端口。**未实际执行任何删除**，出口 3 行 / 两台 relay active / 模板 revision=5 均未变。产物 `index-B915-rUj.js`，`tsc --noEmit` + `vite build` 通过，dist 发 develop-tg 并 reload openresty，index HTTP 200；新文案全命中、旧文案计数 0。探针源码、测试数据、临时二进制已清理；`/opt/admin/admin.bak-20261122` 与 `/tmp/wb_bak_20261122/` 为回滚备份。
 
+### 14.13 中转规则表改为「已声明端口 + 兜底 REJECT」（2026-12-03）
+
+**用户诉求**：「删除只是清理配置，不需要把端口规则改成 REJECT，免得规则太乱、后面造成误伤。」
+
+**先澄清一个事实**：删除**不会新增** REJECT 行。原实现是「池内每个端口写一行」，未分配的写 `REJECT`（60 条里 57 条是噪声）；删除只是让某一行从 `hy2-<node>` 回落成 `REJECT`。也就是说噪声一直在，与删除无关——但用户的观感是对的：**规则表里绝大多数行没有信息量，且「删除 → 那一行变 REJECT」看起来像删除在制造拒绝规则。**
+
+**改法**：`buildRelay` 只列举已声明出口（按 port 升序），末尾一条兜底。
+
+```
+rules:
+    - 'IN-PORT,26019,hy2-land-us-luo2'
+    - 'IN-PORT,26020,hy2-nx-land-101'
+    - 'IN-PORT,26022,hy2-landing-47-251-121-91'    # delisted 仍在表内 → 下架不断链
+    - MATCH,REJECT
+```
+
+规则行数 = 出口数 + 1（原 61 条 → 现 4 条）。新增 / 删除出口就是这一行出现或消失，动作与结果一一对应。
+
+**为什么不能干脆省略兜底**：原末尾是 `MATCH,DIRECT`，中转机只有 `anytls-in` 一个 listener、没有其它出站需求。若把未分配端口从表里删掉又不给兜底，这些端口的流量会落到 `MATCH,DIRECT` —— 等于整池空闲端口成为**开放直连出口**，比 REJECT 占位危险得多。所以兜底必须是 `MATCH,REJECT`，并在单测里加断言：出现 `MATCH,DIRECT` 直接判失败。
+
+**语义未变**：下架出口仍写 `hy2-<node>`（§14.8 的 A 方案：下架只影响订阅可见性，链路保留到删除）；只有物理删除才让该行消失。
+
+**单测**：`TestUnassignedPortsRejectByFallback` 改为断言「未声明端口不出现任何 `IN-PORT,<port>,`」+「最后一条是 `MATCH,REJECT`」+「全文不含 `MATCH,DIRECT`」；`gofmt` 干净，`go test ./...` 全绿。
+
+**验证**：admin 重建重启（pid 3598772，旧版备份 `admin.bak-matchreject-12031000`）。只读探针（`xmd-uid` 直连 `127.0.0.1:8050` 调 `ListProxyOutlets` + `PreviewProxyChange`）：
+
+```
+OUTLETS n=3 pool=26019-26078   （26022 = delisted）
+RULES lines=4
+   - 'IN-PORT,26019,hy2-land-us-luo2'
+   - 'IN-PORT,26020,hy2-nx-land-101'
+   - 'IN-PORT,26022,hy2-landing-47-251-121-91'
+   - MATCH,REJECT
+PREVIEW relay_digest=4bb7b783… landing_digest=160ccc26…
+PUBLISHED relay=7374c3f7…    landing=160ccc26…
+```
+
+`landing_digest` 与已发布一致 → 不发落地批次；`relay_digest` 变化 → 需发**一次** mihomo `config_only` 批次。当时**未代发**（重载 mihomo 会掐断当前所有活跃连接，由用户在合适时点自行「预览变更 → 确认发布」）；该限制已在 14.14 取消。
+
+**遗留口径**：池内未声明端口不再有显式行，排障时「某端口为什么连不上」的答案统一是「不在规则表 → 命中 `MATCH,REJECT`」，不再需要去表里找那条 REJECT；`rule_count` 类验收数字（历史记录里的 60）已失效，改为「出口数 + 1」。
+
 **遗留**：deployer `release.go:270` 仍有 1 处恒真 `listing_status='listed'`，行为零差异但清理需重编 deployer；当前工作区有 20+ 未提交源码，重编会一并带入，留待下次 deployer 正常上线时清理。`admin.proto` 本轮只改注释（口径同步），未重生成 pb.go，功能无影响。
+
+---
+
+### 14.14 config_only 改走热重载（2026-12-03 10:40）
+
+**问题**：`config_only` 版本的生效方式是 `restart_cmd` = `setup.sh restart` = **stop + start**。改一个端口、删一条出口，两台中转上所有活跃连接都会被掐断。删一条出口和改一个 SNI 的代价完全一样，运维上无法接受。
+
+**先验证再改链路**（mihomo `PUT /configs`，`external-controller` 在 `0.0.0.0:29090`、secret 为空）：
+
+| 验证项 | 方法 | 结果 |
+|---|---|---|
+| 能否重载 | `PUT /configs` body `{"path": ".../config.yaml"}` | `204`，115–270 ms |
+| 进程是否被换 | reload 前后 `systemctl show -p MainPID` | 不变（3601080） |
+| listener 是否重建 | 26019 的 `ss -lntp` fd | 不变（fd=7），64 个监听全在 |
+| 已建连接是否被掐 | TLS1.3 长连接 + 非阻塞 recv 探测 80s | **KEPT OPEN，无 reset** |
+| 删 proxy 是否生效 | `/proxies` 数量 3 → 2 | 生效 |
+| 加 proxy/rules 是否生效 | `/proxies` 3、`/rules` 4（加 `IN-PORT,26077`） | 生效 |
+| 不支持的应用 | hysteria config 无 `external-controller` | `setup.sh reload` 返回 2 |
+
+**链路改动（零 schema 变更）**：
+
+- `assets/setup-service.tpl.sh` 新增 `reload)` 动作与 `reload_config()`：从 `__CONFIG_PATH__` 指向的配置里解析 `external-controller`，把 `0.0.0.0:` / `*:` / `:` 前缀换成 `127.0.0.1:`，`PUT /configs` 重载。解析不到 / 无 curl / 非 2xx 一律 `return 2`。
+- 模板新增占位符 `__CONFIG_PATH__`，由 `RenderSetupScript(appKey, configPath, args)` 注入 `config_target_path`；路径用 `^/[A-Za-z0-9._/-]{0,255}$` 白名单校验（会进 root 脚本，禁止 `$`、反引号、引号、空格、相对路径）。
+- `deploy_worker.go`：`config_only` 时先试 `LifecycleCommand(app.RestartCmd, "reload")`，退出码 0 即算生效；非 0 **静默回退** `restart`。所以 hysteria 这类没有热重载能力的应用行为完全不变。
+- `LifecycleCommand` 增加 `reload` 动作（仍是枚举映射，不接受任意命令）。
+
+**端到端验收**（真实发布，非模拟）：
+
+```
+preview digest=55bed742… relay_digest=5429d024… landing_digest=160ccc26…（不变 → 不发落地批次）
+publish batches=1  batch=mihomo v9  B-977da689dd3e76b99b1e2c58
+relay-106-52-77-108-01  succeeded  health=passed
+relay-47-120-10-73-01   succeeded  health=passed
+```
+
+| 观测项 | 47.120.10.73 | 106.52.77.108 |
+|---|---|---|
+| mihomo PID | 3601080 → **3601080** | 2717915 → **2717915** |
+| `setup.sh` md5 | 95836a62 → 76b6928f（新版） | 95836a62 → 76b6928f |
+| `config.yaml` md5 | 4f7819（两台收敛一致） | 4f7819 |
+| TLS 1.3 长连接 | **80.1s 保持，无 reset** | **80.1s 保持，无 reset** |
+| `/proxies` | 2 | 2 |
+| `/rules` | 3（26019、26020、Match） | 3 |
+
+**关键判断依据**：`setup.sh` 被重写说明 `prepare` 阶段确实跑了；`PID` 与 `fd` 不变说明走的是 `reload` 而不是 `restart`。两者同时成立才能证明链路真的切了，只看批次 `succeeded` 是不够的。
+
+**顺带修掉的渲染缺陷**：`buildRelay()` 原来按「节点台账全部 live 落地机」写 outbound，删掉某台最后一个出口后节点仍在册，配置里就留一段没有任何 `IN-PORT` 指向的死 `hy2-*`（本次现象：26019/26020 在用，`hy2-landing-47-251-121-91` 是残留）。改为**只输出「被出口引用」的落地节点**——门槛是「引用过」不是「在架」，delisted 的端口仍要保留 outbound 供老用户过渡。单测 `TestRelaySkipsUnreferencedLanding`。
+
+**前端文案**：阶段名 `restart` 由「重启」改为「生效」；出口页与部署对话框补充「配置批次走热重载，不重启进程、不断连」。
+
+**回滚路径**：`/opt/deployer/deployer.bak-reload-1203`、`internal/executor/.bak-reload/`、`libs/proxyrender/render.go.bak-dangling-1203`。
+
+**遗留**：`restart_cmd` 仍是唯一的「生效」入口，靠脚本自解析 `external-controller`；如果将来出现非 mihomo 系又要热重载的应用，需要显式加 `reload_command` 字段，而不是继续往模板里堆约定。
 
 ---
 
@@ -1152,3 +1248,79 @@ develop-tg `/usr/local/openresty/nginx/conf/nginx.conf` 在 `app-releases` locat
 
 
 
+
+## 16. 后台入口拆分适配与回归（2026-12-04）
+
+### 16.1 已确认边界
+
+原 gateway 更名 wigatewayin，保留 12001 `/startlandapi` 服务运营后台和中转节点；业务 Body 继续明文 JSON，公网 HTTPS 入口保持。新增 gatewaycs 12002 `/csapi` 服务 Silent C 端，使用 X25519 / HKDF / AES-GCM。新网关实施和远端部署归后端项目，本次仅修改 sfront 文档、配置注释与回归工具，不修改后端或 Silent 源码。
+
+后台真实调用为 `starland.login.com` 的 Login / RefreshToken、`starland.admin.com` 的 43 方法、`starland.deployer.com` 的 25 方法。无验证码、注册、找回密码或其他直接共享业务 RPC。中转的 `starland.dataplane.com` 五个方法另行保留节点专用鉴权。完整方法对在 `gateway-protocol.md`，不能按方法名去重（两模块都有 ListAppVersions）。
+
+后端权威证据已通过 develop-hy SSH 只读核对：`/root/sproj/proto/starland/{login,vfcode,admin,deployer,dataplane}.proto`、`/opt/gateway/conf/config.yaml`。Admin 41 方法直接 requireAdmin，PublishAppVersion / DisableAppVersion 经 requirePublisher 间接检查；Deployer 25 方法均直接检查。两服务都从数据库校验 role=admin 且 status=1。未将 prototype 当作部署证据。
+
+### 16.2 前端处理
+
+现有 transport 已满足目标协议，无业务运行时代码需要迁移。保留 `/startlandapi`、同源及 Vite 代理行为，不加入 Body 加密依赖；`/api/v1` 上传与后端返回的 OSS 下载 URL 不变。更新 gateway-protocol.md、readme.md、iss.md、环境变量示例、配置/传输注释与项目记忆，区分新架构决策和历史部署命令。
+
+已有未知角色默认 admin、RequireAuth 仅判断会话问题记录在协议文档，本次不扩张修复。服务端账号授权链路已核查源码，尚不代表新入口运行时负向授权测试通过。
+
+### 16.3 验证结果
+
+- `npm run check:gateway` 通过：AST 提取真实调用，核对 Admin / Deployer 契约和文档方法集合；以 mock fetch 执行真实 transport，开发/生产共验证 140 个方法请求，覆盖 module/method、明文 JSON 信封、int64 字符串、JWT 注入、登录/刷新不递归刷新、无会话阻断、HTTP/业务 401 与 HTTP 403。
+- `npm run typecheck` 通过。
+- `npm run build` 通过，产物仍为 `index-CraV7mcO.js` / `index-9zo2cTQ_.css`，符合本次仅改注释、不改运行时行为的预期。Vite 仍提示 JS chunk 超过 500 kB，未扩大范围调整分包。
+- 未修改文件上传实现、OSS 下载实现或依赖版本；未部署远端。本次构建包含工作区原有改动，未重置、覆盖或提交它们。
+
+新 wigatewayin 策略、C 端专属方法明文拒绝、普通用户/禁用管理员拒绝和中转在线回归，由后端拆分完成后联调确认；本地 mock 不替代这些运行环境验收。
+
+### 16.4 新服务部署后的独立只读联调（2026-12-04 13:37–13:40）
+
+已确认切流至新 `starland-wigatewayin.service`（MainPID 3660501，启动 10:02:03，进程 `/opt/wigatewayin/wigatewayin`，监听 12001），不是旧 gateway 进程。`/opt/wigatewayin/conf/config.yaml` 的 public_api 仅 Login / RefreshToken，后台 Admin 43 / Deployer 25 与权威 proto 集合完全相同，保留 dataplane 节点 5 方法。
+
+TG 的 OpenResty 已运行新反代配置。HY 本机直连新服务、经 TG 公网 HTTPS 的全部 31 个后台 List/Get 查询，无 JWT 均返回 HTTP 401 + JSON code=401；公开登录与刷新空参均到达业务校验；C 端专属方法在新运行配置中移除且抽测返回 400 bad request。没有运行受保护写方法，没有提交真实凭据或修改记录。HTTPS 探测跳过证书验证，仅证明网络及路由，不证明证书信任链。
+
+后台跨机 12001 已通；TG → HY:12002 在 13:39:37 仍三秒超时，gatewaycs 公网 initial/resume 与 Silent probe 待网络放通后由后端继续。真实管理会话读取、普通/禁用管理员拒绝、节点在线回归本会话尚未实测，不能记为已通过。完整证据、二进制 SHA-256 和未完成项见 gateway-protocol.md 的“新部署只读联调”。本轮仅更新验收文档与记忆，未改业务代码或重新部署前端。
+
+**13:41 跟进更正**：用户随后放行 12002，本会话于 13:40:55（Asia/Shanghai）从 TG 复测 HY:12002 TCP 已 CONNECTED，前段“超时”仅保留为历史排障记录，不再是当前阻塞。C 端加密公网 initial/resume 与 Silent probe 由主会话和后端验收，本会话不替其宣称通过。身份边界已在协议中明确：没有取得有效管理员、普通用户或禁用管理员身份，故认证后业务查询及角色负向拒绝尚未独立实测；匿名 401 不等于角色授权已验收。
+
+### 16.5 最终跨端结果同步（2026-12-04，来源：Silent 主会话）
+
+主会话已确认公网 HTTPS `/csapi` 的真实 Dart initial/resume 和 CheckUpdate 成功，匿名 GetPlans 的错误响应也能通过 AEAD 解密得到 401。12002 网络卡点已消除，§16.4 中的超时属于放行前历史记录，不能作为当前阻塞状态。
+
+当前安全组 TCP 12002 来源为 `0.0.0.0/0`（主会话云控制台核查），待收紧至边缘机 `106.52.77.108/32` 并复测 HTTPS initial/resume；本会话未改安全组。角色身份边界不变：本前端会话未取得有效管理员、普通用户、禁用管理员身份，认证后业务查询、角色负向拒绝和实际节点心跳不计为独立实测通过。匿名查询返回 401 和加密错误可正确解密分别验证入口认证与加密链路，不能代替角色授权测试。
+
+后台本地 check:gateway / typecheck / build 已通过，新部署后的31个查询方法在HY直连与TG公网HTTPS各测均为匿名JSON 401。本次仅同步最终验收文档，未重复部署、扩展功能或更改上传/OSS协议。
+
+### 16.6 后端最终授权与回归补充（2026-12-04，来源：主会话回传）
+
+最终部署增加可信 WI audience。Login 服务对 WI Login / RefreshToken 在签发/刷新令牌前强制检查启用管理员（role=admin 且 status=1），普通 C 端账号不能通过 WI 登录/刷新旁路。后端丢弃外部 xmd-* metadata，可信 audience 由服务端建立；管理前端仍发送现有 {com,req}，不增加身份头或字段。
+
+后端现场实测回传：Admin 普通用户 401、启用管理员 200；CS 普通用户 JWT 的 GetDevices initial/resume 成功；节点在线。以上记为后端提供的证据，不冒充本前端会话取得身份后独立验证，也不等同完整密码登录流程或禁用管理员线上验证完成。
+
+主会话最后 Dart 公网 HTTPS 回归：initial/resume 业务 code 均为 0；明文请求 HTTP 400、重放请求的 AEAD 响应解密得到 409、nonce 篡改 HTTP 400。当前 12002 网络已通，安全组来源 0.0.0.0/0 待收紧到 106.52.77.108/32 的事项仍保留。本轮按要求仅同步文档与验收结论，不改代码、不重复测试、不部署。
+
+## 17. 待发布版本与继续发布（2026-12-05，已部署并恢复历史记录）
+
+本次只增加 pending（待发布）阶段，不引入完整草稿系统。上传前要求版本号/构建号，上传成功后 SavePendingAppVersion 将上传元数据和表单信息登记到现有 t_admin_app_release。列表无论是否包含历史版本，均展示 pending；点击“继续发布”经 GetAppVersion 恢复，刷新也不丢文件信息。只有显式 PublishAppVersion 成功才将同一行转 active 并更新 Starcore 当前版本。发布失败保留 pending，上传、登记和发布重试不重复生成版本或更换发布幂等键。
+
+平台/文件在上传成功后锁定，防止待发布记录与实际文件错配。若文件已上传而待发布登记暂时失败，本浏览器按账号保留上传收据，提供“重试保存待发布”；正常记录仍以服务端为准。pending 不下发给客户端，published_at 响应为0，update_url 为空。读取仍需管理员；保存和发布仍需指定启用发布管理员。
+
+后端新增 SavePendingAppVersion / GetAppVersion，Admin 方法45、后台总计72对，WI 源码清单已同步，CS/public_api 不增加方法。无需新增表或必需DDL：已有status为VARCHAR，待发布published_at以epoch占位，正式发布在事务内写入实际时间。注意：必须同步部署Admin、wigatewayin（含新pb描述）及两条运行配置方法、前端静态文件；只发前端会调用不到新增RPC。
+
+验证：前端 typecheck/build/check:gateway 通过；Playwright mock API 浏览器回归覆盖上传→待发布、刷新恢复、列表继续发布、发布失败保留、相同幂等键重试成功、登记503后刷新恢复且不重复上传；截图 output/playwright/pending-release-list.png 为模拟数据。后端 make -C proto compile、Admin与Gateway全量go test及候选二进制构建通过；数据库集成测试使用独立随机平台验证不影响当前版本、失败回滚、同记录发布和幂等，结束后测试记录均0。
+
+历史1.1.34恢复证据：上传文件 f20f79e3-d3bb-420f-8aa0-03b1acf4f788，2026-12-04 12:36:44，53,470,103 B；SHA-256 aa12ba5be4fc19770b91f6e4b20e3c367ad1093fc07aab03968096cd65084c82 与本地APK完全一致。aapt实际读取 versionName=1.1.34、versionCode=2026122401（不可拿pubspec或猜测626代替）；上传者确认为指定启用发布管理员。已准备后端 deploy/sql/20261205_recover_1_1_34_pending.sql，仅补pending、不激活，重复执行不重复插入；最低版本初值沿用当前Android策略1.1.0，更新说明待人工补齐。该脚本尚未执行。
+
+候选产物：前端 dist；后端 /tmp/sfront-pending-20261205/build/admin（SHA-256 839b7e7da210dd0dd9aa7dcd7eb747ca8f93a6df09b2773f125377666ce3f225）及 wigatewayin（fcc2c1f15cb8a3e8ed4a43395e2a60858dc777b15e39cf6e05fc0775daca8703）。未替换运行二进制、未修改运行网关配置、未重启服务、未部署前端；遵循后端AGENTS.md关于发布/重启须用户明确要求的边界。
+
+
+### 17.1 用户授权后的部署与恢复（2026-12-05）
+
+用户明确要求“现在部署、并补回这条发布记录”后，按后端 ops/deploy-one.sh 顺序部署 Admin / wigatewayin，新增两条受保护 Admin 方法到运行配置，未改变 public_api/node_api。两服务监听8050/12001正常，gatewaycs保持active。部署前控制面备份 /opt/backups/pending-release-20261205-145507，含原二进制、配置、setup.sh及当前版本快照；边缘静态备份 /opt/backups/starland-admin-web-pending-20261205-145616.tgz。
+
+已执行恢复SQL，恰好新增1条：release_id=rel_25da19196d6340de820060cd7f2164f3，Android 1.1.34 / build 2026122401 / status=pending，文件复用 f20f79e3-d3bb-420f-8aa0-03b1acf4f788，无重复上传。最低版本初值1.1.0，更新标题/说明留空，运营可在继续发布页补齐。本次没有调用 PublishAppVersion；Android 1.1.33 / build625、Windows 1.1.31 / build621 的当前版本快照部署前后逐字一致。
+
+本机新网关与公网HTTPS：GetAppVersion均200/code0，返回pending、published_at=0、无update_url；ListAppVersions(include_history=false)同时返回1.1.34 pending和1.1.33 active。公网重复SavePendingAppVersion返回同一记录，数据库该file_id仅1行，当前版本保持不变。使用内存中短时运维诊断令牌核查，没有保存/输出密钥或Token，不等同完整密码登录回归。
+
+前端先assets后index原子替换，nginx -t和reload通过；公网首页/JS/CSS均200且与上传产物SHA一致。线上JS index-DPXX-PMp.js（SHA-256 c02293583140c03ff96a4e059607518a44e8aa7819c83be5785d5aea02053e9e），CSS index-CRD9mIGG.css。实际部署Admin SHA-256 402fdd2a3cf87f4cc6f0162723b60b02563dd8df6918a9511624adcc323f5c69，wigatewayin 56eff276c70b4246efcc00f3761208c1a6d119f4605fe14db783deb4e3b4ed74；使用标准部署入口重编带版本号，故与上文候选构建hash不同。

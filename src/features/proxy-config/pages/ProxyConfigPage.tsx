@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useXrpcQuery, useXrpcMutation } from '@/lib/xrpc/hooks'
+import { uuidV4 } from '@/lib/utils'
 import { validateProxyConfig } from '../lib/validateProxyConfig'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -17,11 +18,6 @@ export function ProxyConfigPage() {
   const [dirty, setDirty] = useState(false)
   const [revision, setRevision] = useState<string | number>('')
   const [reason, setReason] = useState('')
-
-  const genId = () =>
-    typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2) + Date.now().toString(36)
 
   useEffect(() => {
     if (data) {
@@ -51,7 +47,7 @@ export function ProxyConfigPage() {
       await updateMut.mutateAsync({
         content,
         expected_revision: revision,
-        client_request_id: genId(),
+        client_request_id: uuidV4(),
         operation_reason: reason,
       })
       setDirty(false)

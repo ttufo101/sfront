@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useXrpcQuery, useXrpcMutation } from '@/lib/xrpc/hooks'
+import { formatTimestampLocale } from '@/lib/format'
+import { uuidV4 } from '@/lib/utils'
 import {
   type AdminListOrdersRequest,
   type AdminOrderItem,
@@ -79,17 +81,8 @@ const fmtMoney = (amt: string | number, cur: string) => {
   return `${cur === 'CNY' ? '¥' : cur} ${(n / 100).toFixed(2)}`
 }
 
-const fmtTime = (v: string | number | undefined) => {
-  if (v === undefined || v === null || v === '' || Number(v) === 0) return '-'
-  const n = Number(v)
-  if (!isFinite(n)) return String(v)
-  return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false })
-}
+const fmtTime = formatTimestampLocale
 
-const genId = () =>
-  typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36)
 
 interface FilterForm {
   email: string
@@ -208,7 +201,7 @@ export function OrdersPage() {
     try {
       const r = await retryMut.mutateAsync({
         order_no: detail.order.order_no,
-        client_request_id: genId(),
+        client_request_id: uuidV4(),
         operation_reason: retryReason,
       })
       toast.success(`已触发重试，当前状态：${r.status}`)

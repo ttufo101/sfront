@@ -23,3 +23,12 @@ export function listAppVersions(params: ListAppVersionsRequest): Promise<ListApp
 export function publishAppVersion(params: PublishAppVersionRequest): Promise<PublishAppVersionResponse> {
   return adminCall('PublishAppVersion', params)
 }
+
+/** 上传成功后登记待发布，不改变客户端当前版本。 */
+export function savePendingAppVersion(params: PublishAppVersionRequest): Promise<PublishAppVersionResponse> {
+  return adminCall('SavePendingAppVersion', params)
+}
+
+export function getAppVersion(releaseId: string): Promise<PublishAppVersionResponse> {
+  return adminCall('GetAppVersion', { release_id: releaseId })
+}

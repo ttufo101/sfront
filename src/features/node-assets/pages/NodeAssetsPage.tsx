@@ -19,7 +19,8 @@ import {
   listNodeAssets,
   testConnection,
 } from '../api/assets'
-import { copyText } from '../lib/clipboard'
+import { copyText } from '@/lib/clipboard'
+import { CopyableText } from '@/components/common/CopyableText'
 import { listDataPlaneNodes } from '@/features/data-plane-nodes/api/nodes'
 import { deleteNodeAsset } from '@/features/nodes/api/servers'
 import { listProxyOutlets } from '@/features/nodes/api/outlets'
@@ -421,10 +422,15 @@ export function NodeAssetsPage() {
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {[n.region, n.idc, n.isp].filter(Boolean).join(' / ') || '-'}
-                        <div className="font-mono">{n.public_ip || n.private_ip || '-'}</div>
+                        <div>
+                          <CopyableText value={n.public_ip || n.private_ip} label="IP " className="text-foreground" />
+                        </div>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        {n.ssh_user}@{n.ssh_host}:{n.ssh_port}
+                        <CopyableText
+                          value={`${n.ssh_user}@${n.ssh_host}:${n.ssh_port}`}
+                          label="SSH 地址"
+                        />
                         {n.last_probe_at && (
                           <div className="text-[11px] text-muted-foreground">最近探测 {n.last_probe_at}</div>
                         )}

@@ -8,6 +8,7 @@ import { XrpcError } from '@/lib/xrpc/types'
 import type { NodeAsset } from '@/lib/xrpc/deployer-contract'
 import { listNodeAssets } from '@/features/node-assets/api/assets'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
+import { CopyableText } from '@/components/common/CopyableText'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -83,7 +84,7 @@ export function HistoryServersPage() {
                         {n.node_type === 'relay' ? '中转' : n.node_type === 'landing' ? '落地' : n.node_type}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
-                        {n.public_ip || n.private_ip || '-'}
+                        <CopyableText value={n.public_ip || n.private_ip} label="IP " />
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">{n.deleted_at}</TableCell>
                       <TableCell>

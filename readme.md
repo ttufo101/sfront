@@ -1,5 +1,13 @@
 # Starland 管理后台 — 服务拓扑与账号参考
 
+> **2026-12-05 待发布功能已部署**：上传后自动保存待发布，列表可继续发布并支持刷新恢复。原 Android 1.1.34 / 2026122401 已补回为待发布，尚未激活；当前 Android 生效版本仍为1.1.33。实际接口及部署验证见 `release-center.md` §17.1。
+
+> **2026-12-04 架构决策**：原 `gateway` 更名 `wigatewayin`，保留 `:12001/startlandapi` 服务本管理后台与中转节点，Body 继续为明文 JSON，公网 HTTPS 保持。新增 `gatewaycs :12002/csapi` 专供 Silent C 端，使用 X25519/HKDF/AES-GCM Body 加密。本前端不引入加密库，文件上传与 OSS 下载协议保持。后台 70 个方法对、中转 5 个方法、服务端授权核查及部署边界见 [gateway-protocol.md](gateway-protocol.md)。新服务是否已部署以后端验收记录为准；下文旧 `gateway` 名称及启停命令是历史记录，不应直接当作更名后的操作指令。
+
+> **最终联调状态（2026-12-04）**：HY 已运行 `starland-wigatewayin.service`，可执行文件 `/opt/wigatewayin/wigatewayin`，监听 12001。HY 本机及公网 HTTPS `/startlandapi` 的全部 31 个查询方法无 JWT 均正确返回 JSON 401；登录/刷新路由可达，C 端专属方法抽测被拒。12002 网络已通，主会话确认公网 HTTPS 真实 Dart initial/resume、CheckUpdate、匿名 GetPlans 的 AEAD 401 解密成功。安全组 12002 当前来源 `0.0.0.0/0`，待收紧为 `106.52.77.108/32`。本前端会话未取得有效管理员、普通用户或禁用管理员身份，认证后的读取/拒绝以及节点运行时回归不计为独立已验证，详见协议文档。
+
+> **后端最终授权补充（主会话回传）**：可信 WI audience 下，Login / RefreshToken 在签发/刷新前限制为启用管理员，丢弃外部 `xmd-*` metadata，前端请求字段保持。后端现场 Admin 普通用户 401、启用管理员 200；CS 普通用户 JWT GetDevices initial/resume 成功，节点在线。完整密码登录和禁用管理员线上验证尚未完成。最后 Dart HTTPS initial/resume code 均 0，明文 400、重放 AEAD 解密 409、nonce 篡改 400，详见协议验收记录。
+
 > 本文记录当前（2026-10-26 视角）已知的运行环境、服务/端口、账号鉴权、服务间调用拓扑与关键业务链路。
 > 属于内部运维参考，**含密钥等敏感信息，勿提交到公开仓库**。带「⚠️待核对」的条目为尚未与后端最终对齐、或线上行为存疑的项。
 >

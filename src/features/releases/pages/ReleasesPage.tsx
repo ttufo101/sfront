@@ -23,10 +23,12 @@ import {
 } from '@/components/ui/select'
 import { useXrpcMutation, useXrpcQuery } from '@/lib/xrpc/hooks'
 import { XrpcError } from '@/lib/xrpc/types'
+import { copyText } from '@/lib/clipboard'
 import { formatBytes, formatTimestamp } from '@/lib/format'
 import type { AppVersionRelease } from '@/lib/xrpc/admin-contract'
 
 function StatusBadge({ status }: { status: string }) {
+  if (status === 'pending') return <Badge variant="warning">待发布</Badge>
   if (status === 'active') return <Badge variant="success">生效中</Badge>
   if (status === 'disabled') return <Badge variant="secondary">已停用</Badge>
   if (status === 'superseded') return <Badge variant="warning">已被取代</Badge>
@@ -81,12 +83,7 @@ export function ReleasesPage() {
       toast.error('该版本暂无下载地址')
       return
     }
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success('已复制下载地址')
-    } catch {
-      toast.error('复制失败，请手动复制')
-    }
+    await copyText(url, '已复制下载地址')
   }
 
   const releases = data?.releases ?? []
@@ -136,7 +133,7 @@ export function ReleasesPage() {
       {!includeHistory && (
         <p className="mb-4 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
           <span>
-            当前仅展示各平台生效中的版本
+            当前展示待发布及各平台生效中的版本
             {total != null && Number.isFinite(total) ? `（共 ${total} 条记录，已展示 ${releases.length} 条）` : ''}
             {hiddenCount > 0 ? `，另有 ${hiddenCount} 条历史记录未显示。` : '。'}
           </span>
@@ -208,10 +205,10 @@ export function ReleasesPage() {
                     {rel.file_name}
                   </TableCell>
                   <TableCell className="truncate">{formatBytes(rel.package_size_bytes)}</TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap">
                     <StatusBadge status={rel.status} />
                   </TableCell>
-                  <TableCell className="truncate">{formatTimestamp(rel.published_at)}</TableCell>
+                  <TableCell className="truncate">{rel.status === 'pending' ? '尚未发布' : formatTimestamp(rel.published_at)}</TableCell>
                   <TableCell className="truncate" title={rel.update_title}>
                     {rel.update_title || '-'}
                   </TableCell>
@@ -232,9 +229,13 @@ export function ReleasesPage() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">
-                      <Button variant="link" size="sm" onClick={() => handleCopyUrl(rel)}>
+                      {rel.status === 'pending' ? (
+                        <Button variant="link" size="sm" onClick={() => navigate(`/releases/new?release_id=${encodeURIComponent(rel.release_id)}`)}>
+                          继续发布
+                        </Button>
+                      ) : <Button variant="link" size="sm" onClick={() => handleCopyUrl(rel)}>
                         复制
-                      </Button>
+                      </Button>}
                       {rel.status === 'active' && (
                         <Button
                           variant="link"

@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { XrpcError } from '@/lib/xrpc/types'
 import { DataPlaneNode } from '@/lib/xrpc/admin-contract'
 import { toNumberSafe } from '@/lib/format'
+import { CopyableText } from '@/components/common/CopyableText'
 import {
   getUserRelayAssignment,
   setUserRelayAssignment,
@@ -224,6 +225,12 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
                     })}
                   </SelectContent>
                 </Select>
+                {selectedNode && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span>接入地址</span>
+                    <CopyableText value={selectedNode.advertise_host} label="接入地址" className="text-foreground" />
+                  </div>
+                )}
                 <p className="text-xs text-muted-foreground">
                   下拉列出全部节点，包括当前离线/隔离的节点；不可用节点仍可保存（后端允许），但需注意下方风险提示。
                 </p>

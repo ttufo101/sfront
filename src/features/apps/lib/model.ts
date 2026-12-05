@@ -172,7 +172,7 @@ export const STAGE_LABEL: Record<string, string> = {
   cert: '下发证书',
   upload: '上传制品',
   install: '安装',
-  restart: '重启',
+  restart: '生效',
   health: '健康检查',
 }
 

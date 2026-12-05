@@ -3,7 +3,6 @@ import { login as loginApi, refreshTokenApi, toSession, type LoginOutcome } from
 import {
   clearSession,
   getSession,
-  isAdmin as sessionIsAdmin,
   saveSession,
   setRefreshHandler,
   subscribeSession,
@@ -17,8 +16,8 @@ setRefreshHandler(async (refreshToken: string) => {
 })
 
 interface AuthContextValue {
+  /** 只表示「本地有会话」，不代表有权限：授权由服务端在每个 RPC 上判定。 */
   authed: boolean
-  admin: boolean
   uid: string | null
   /** 返回登录结果：设备数超限时不落会话，由调用方引导用户剔除旧设备后重登录。 */
   login: (email: string, password: string, replaceDeviceId?: string) => Promise<LoginOutcome>
@@ -51,7 +50,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value: AuthContextValue = {
     authed: !!session,
-    admin: session ? sessionIsAdmin(session.accessToken) : false,
     uid: session?.uid ?? null,
     login,
     logout,

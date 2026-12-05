@@ -318,11 +318,12 @@ export interface AppVersionRelease {
   update_url: string
   update_title: string
   update_description: string
-  status: string // active / disabled / superseded
+  status: string // pending / active / disabled / superseded
   operator_uid: string
   published_at: string // int64 秒级字符串（JS_NUMBER）
   created_at: string // int64 秒级字符串（JS_NUMBER）
   updated_at: string // int64 秒级字符串（JS_NUMBER）
+  client_request_id: string // 上传登记与继续发布复用，防止重复发布
 }
 export interface ListAppVersionsRequest {
   platform?: string // android / windows / mac；空表示全部
@@ -353,6 +354,9 @@ export interface PublishAppVersionRequest {
 }
 export interface PublishAppVersionResponse {
   release: AppVersionRelease
+}
+export interface GetAppVersionRequest {
+  release_id: string
 }
 export interface DisableAppVersionRequest {
   platform: string
@@ -735,6 +739,8 @@ export interface DeleteNodeAssetResponse {
 
 // ---- 集中映射 ----
 export interface AdminContract {
+  SavePendingAppVersion: { req: PublishAppVersionRequest; res: PublishAppVersionResponse }
+  GetAppVersion: { req: GetAppVersionRequest; res: PublishAppVersionResponse }
   ListUsers: { req: ListUsersRequest; res: ListUsersResponse }
   ListPlans: { req: ListPlansRequest; res: ListPlansResponse }
   CreatePlan: { req: CreatePlanRequest; res: CreatePlanResponse }

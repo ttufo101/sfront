@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useXrpcQuery, useXrpcMutation } from '@/lib/xrpc/hooks'
 import { XrpcError } from '@/lib/xrpc/types'
+import { formatTimestampLocale } from '@/lib/format'
 import {
   SharedPlanBenefitRegion,
   SharedPlanBenefitLocation,
@@ -86,13 +87,6 @@ function validateBenefits(
     }
   }
   return errors
-}
-
-function fmtTs(v: string | number | undefined): string {
-  if (v === undefined || v === null || v === '') return '-'
-  const n = typeof v === 'string' ? Number(v) : v
-  if (!Number.isFinite(n)) return '-'
-  return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false })
 }
 
 function cloneRegions(regions: SharedPlanBenefitRegion[]): SharedPlanBenefitRegion[] {
@@ -241,7 +235,7 @@ export function SharedPlanBenefitsPage() {
       ) : (
         <div className="space-y-4">
           <div className="text-xs text-muted-foreground">
-            当前修订号 revision：{String(revision)} ｜ 最近更新：{fmtTs(updatedAt)}
+            当前修订号 revision：{String(revision)} ｜ 最近更新：{formatTimestampLocale(updatedAt)}
           </div>
 
           {/* 连接性能 */}

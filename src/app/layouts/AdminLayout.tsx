@@ -72,7 +72,8 @@ export function AdminLayout() {
         </div>
       </aside>
       <main className="flex-1 overflow-auto">
-        <div className="mx-auto max-w-6xl px-8 py-6">
+        {/* 后台以数据表为主，内容区放宽到 1560：max-w-6xl(1152) 会让宽表刚过边就出横向滚动条 */}
+        <div className="mx-auto w-full max-w-[1560px] px-8 py-6">
           <Outlet />
         </div>
       </main>

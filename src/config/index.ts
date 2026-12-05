@@ -1,5 +1,5 @@
 interface AppConfig {
-  /** 后端网关基址，留空表示同源（由网关把 /startlandapi 反代到后端） */
+  /** wigatewayin origin（12001），留空表示同源；不可配置为 gatewaycs（12002） */
   apiBase: string
   /** 文件服务基址（仅用于上传，独立 REST 服务；下载地址一律由后端签发，协议不同于网关） */
   fileApiBase: string
@@ -19,6 +19,6 @@ export const config: AppConfig = {
   fileApiBase: (env.VITE_FILE_API_BASE ?? '').replace(/\/$/, ''),
   appVersion: env.VITE_APP_VERSION ?? 'v0.1.0',
   devType: env.VITE_DEV_TYPE ?? 'pc',
-  // 用户决策：统一网关由 /tools/adminapi 改为 /startlandapi
+  // 后台保留明文 JSON Body（HTTPS 入口照旧）；gatewaycs /csapi 的加密协议仅用于 Silent C 端。
   adminEndpoint: '/startlandapi',
 }

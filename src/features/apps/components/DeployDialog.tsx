@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Loader2, ShieldAlert } from 'lucide-react'
+import { CopyableText } from '@/components/common/CopyableText'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -94,6 +95,9 @@ export function DeployDialog({ open, app, versionLabel, onClose, onSubmitted }: 
             <DialogDescription>
               按服务类型过滤（{SERVICE_TYPE_LABEL[app.service_type]}），已删除节点不出现。
               统一模板原文写入目标机，节点身份由应用自读本机文件、发布中心不合成；停服重启会断开现有连接。
+              <span className="mt-1 block">
+                配置版本（config_only）只换配置，优先走热重载、不重启进程；目标机不支持时才回退到停服重启。
+              </span>
             </DialogDescription>
           </DialogHeader>
 
@@ -141,7 +145,9 @@ export function DeployDialog({ open, app, versionLabel, onClose, onSubmitted }: 
                             onChange={() => toggle(n)}
                           />
                         </TableCell>
-                        <TableCell className="font-mono text-xs">{n.public_ip}</TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <CopyableText value={n.public_ip} label="IP " />
+                        </TableCell>
                         <TableCell>{n.display_name || '-'}</TableCell>
                         <TableCell>{SERVICE_TYPE_LABEL[n.node_type] ?? n.node_type}</TableCell>
                         <TableCell>{n.current_version || '—'}</TableCell>

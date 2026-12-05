@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Loader2, ShieldAlert } from 'lucide-react'
+import { CopyableText } from '@/components/common/CopyableText'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -176,7 +177,9 @@ export function DeployWizard({
                     const row = evaluation.rows[i]
                     return (
                       <TableRow key={n.nodeId}>
-                        <TableCell className="font-mono text-xs">{n.ip}</TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <CopyableText value={n.ip} label="IP " />
+                        </TableCell>
                         <TableCell>{n.name || '-'}</TableCell>
                         <TableCell>{SERVICE_TYPE_LABEL[d.node_type] ?? d.node_type}</TableCell>
                         <TableCell>{n.current || '—'}</TableCell>

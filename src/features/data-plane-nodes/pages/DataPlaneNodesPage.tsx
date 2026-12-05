@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { XrpcError } from '@/lib/xrpc/types'
 import { DataPlaneNode, UpdateDataPlaneNodeRequest } from '@/lib/xrpc/admin-contract'
 import { formatTimestamp, toNumberSafe } from '@/lib/format'
+import { copyText } from '@/lib/clipboard'
 import {
   listDataPlaneNodes,
   createDataPlaneNode,
@@ -17,6 +18,7 @@ import {
   rotateDataPlaneNodePassword,
 } from '../api/nodes'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
+import { CopyableText } from '@/components/common/CopyableText'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -68,14 +70,6 @@ function relativeFromNow(sec: string | number | undefined | null): string {
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
   return `${Math.floor(diff / 86400)} 天前`
-}
-
-function formatTimestampSec(sec: string | number | undefined | null): string {
-  const n = toNumberSafe(sec)
-  if (!n) return '-'
-  const d = new Date(n * 1000)
-  const p = (x: number) => String(x).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
 function runtimeBadge(status: string): { label: string; variant: 'success' | 'secondary' | 'warning' } {
@@ -329,15 +323,6 @@ export function DataPlaneNodesPage() {
     })
   }
 
-  const copyText = async (text: string, ok = '已复制到剪贴板') => {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success(ok)
-    } catch {
-      toast.error('复制失败，请手动选择文本复制')
-    }
-  }
-
   const rt = (s: string) => runtimeBadge(s)
   const sc = (s: string) => schedulingBadge(s)
 
@@ -418,7 +403,7 @@ export function DataPlaneNodesPage() {
                     <TableCell className="font-medium">{n.display_name}</TableCell>
                     <TableCell className="text-muted-foreground">
                       {(n.advertise_host ?? '').trim() ? (
-                        <span className="font-mono text-xs">{n.advertise_host}</span>
+                        <CopyableText value={n.advertise_host} label="接入地址" className="text-xs" />
                       ) : (
                         <span className="text-warning">未配置</span>
                       )}
@@ -433,12 +418,12 @@ export function DataPlaneNodesPage() {
                       <Badge variant={s.variant}>{s.label}</Badge>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      <span title={formatTimestampSec(n.heartbeat_at)}>{relativeFromNow(n.heartbeat_at)}</span>
+                      <span title={formatTimestamp(n.heartbeat_at, true)}>{relativeFromNow(n.heartbeat_at)}</span>
                     </TableCell>
-                    <TableCell className="text-muted-foreground">{formatTimestampSec(n.started_at)}</TableCell>
+                    <TableCell className="text-muted-foreground">{formatTimestamp(n.started_at, true)}</TableCell>
                     <TableCell className="text-muted-foreground">
                       {n.runtime_status === 'offline' ? (
-                        <span className="text-xs" title={formatTimestampSec(n.offline_at)}>
+                        <span className="text-xs" title={formatTimestamp(n.offline_at, true)}>
                           {relativeFromNow(n.offline_at)}
                           {n.offline_reason ? ` · ${n.offline_reason}` : ''}
                         </span>

@@ -1,4 +1,5 @@
-// 统一 xrpc transport：组装信封、注入 com、POST 到网关、解包 {code,msg,data}。
+// wigatewayin xrpc transport：明文 JSON Body（HTTPS 入口照旧），POST /startlandapi，解包 {code,msg,data}。
+// gatewaycs /csapi 的 Body 加密仅属于 Silent C 端；此处不接入加密/握手协议。
 // 页面/组件禁止直接使用 fetch；统一走 xrpcAdminCall（后台）与 xrpcLoginCall（鉴权）。
 
 import { config } from '@/config'

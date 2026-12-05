@@ -8,12 +8,28 @@ export function toNumberSafe(v: string | number | undefined | null): number {
   return Number.isFinite(n) ? n : 0
 }
 
-export function formatTimestamp(sec: string | number | undefined | null): string {
+/**
+ * epoch 秒 → 「YYYY-MM-DD HH:mm」，可选带秒。
+ * 后台各处时间展示统一走这里，不要各页面自己拼 padStart。
+ */
+export function formatTimestamp(sec: string | number | undefined | null, withSeconds = false): string {
   const n = toNumberSafe(sec)
   if (!n) return '-'
   const d = new Date(n * 1000)
   const p = (x: number) => String(x).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  const base = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return withSeconds ? `${base}:${p(d.getSeconds())}` : base
+}
+
+/**
+ * epoch 秒 → 浏览器本地化时间（如「2026/12/4 15:30:00」）。
+ * 与 formatTimestamp 的区别是保留运行环境的本地格式；0 与空值一律 '-'，避免渲染成 1970。
+ */
+export function formatTimestampLocale(sec: string | number | undefined | null): string {
+  if (sec === undefined || sec === null || sec === '') return '-'
+  const n = Number(sec)
+  if (!Number.isFinite(n) || n === 0) return '-'
+  return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false })
 }
 
 export function formatBytes(bytes: string | number | undefined | null): string {
