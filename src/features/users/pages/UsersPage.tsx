@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { UserInfo } from '@/lib/xrpc/admin-contract'
-import { UserRelayAssignmentPanel } from '@/features/data-plane-nodes/pages/UserRelayAssignmentPage'
+import { UserEntryAssignmentPanel } from '@/features/data-plane-nodes/pages/UserEntryAssignmentPage'
 
 const PAGE_SIZE = 20
 
@@ -43,7 +43,7 @@ export function UsersPage() {
     <div>
       <PageHeader
         title="用户管理"
-        description="查询注册用户；选中用户后可查看其权益快照、设备与中转节点，并直接发放 / 修改 / 撤销权益"
+        description="查询注册用户；选中用户后可查看其权益快照、设备与入口节点，并直接发放 / 修改 / 撤销权益"
       />
 
       <div className="grid gap-6 md:grid-cols-[340px_1fr]">
@@ -115,7 +115,7 @@ export function UsersPage() {
             <UserDetail key={selected.uid} user={selected} />
           ) : (
             <div className="flex h-full min-h-[60vh] items-center justify-center rounded-xl border border-dashed text-sm text-muted-foreground">
-              从左侧选择一位用户，查看其权益、设备与中转节点，并直接进行权益操作
+              从左侧选择一位用户，查看其权益、设备与入口节点，并直接进行权益操作
             </div>
           )}
         </div>
@@ -124,7 +124,7 @@ export function UsersPage() {
   )
 }
 
-// 用户详情：资料头 + Tab（权益 / 设备 / 中转节点）。
+// 用户详情：资料头 + Tab（权益 / 设备 / 入口节点）。
 function UserDetail({ user }: { user: UserInfo }) {
   const [tab, setTab] = useState<'entitlement' | 'devices' | 'relay'>('entitlement')
 
@@ -150,12 +150,12 @@ function UserDetail({ user }: { user: UserInfo }) {
       <div className="flex gap-1 border-b">
         <TabButton active={tab === 'entitlement'} onClick={() => setTab('entitlement')}>权益</TabButton>
         <TabButton active={tab === 'devices'} onClick={() => setTab('devices')}>设备</TabButton>
-        <TabButton active={tab === 'relay'} onClick={() => setTab('relay')}>中转节点</TabButton>
+        <TabButton active={tab === 'relay'} onClick={() => setTab('relay')}>入口节点</TabButton>
       </div>
 
       {tab === 'entitlement' && <EntitlementPanel user={user} />}
       {tab === 'devices' && <DevicesTable email={user.email} />}
-      {tab === 'relay' && <UserRelayAssignmentPanel uid={user.uid} />}
+      {tab === 'relay' && <UserEntryAssignmentPanel uid={user.uid} />}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 // 服务器台账 tab（统一「节点管理」/nodes?tab=assets 下）：中转/落地机器主数据 + 带外公钥纳管 + 白名单批量 SSH 操作。
-// 上下架不在此页：落地出口按端口在「落地出口」tab 操作，中转下架在「中转接入」tab 改 scheduling_status。
+// 上下架不在此页：出口节点按端口在「出口节点」tab 操作，中转下架在「入口节点」tab 改 scheduling_status。
 // 台账零凭据：不录入密码、不上传私钥；deployer 用带外预置的公钥连接，主机指纹人工确认后固定。
 // 删除闸门与 admin.DeleteNodeAsset 同源：落地机名下 t_proxy_outlet 声明行数=0、中转 scheduling_status=isolated，
 // 且该中转机不能有任何固定分配用户（严格固定 + 允许回退的松散固定，一律先迁移）。
@@ -13,7 +13,7 @@ import { toast } from 'sonner'
 import { Copy, KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Terminal, Trash2, Wifi } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { XrpcError } from '@/lib/xrpc/types'
-import type { GetPublicKeyResponse, NodeAsset } from '@/lib/xrpc/deployer-contract'
+import type { GetPublicKeyResponse, NodeAsset, NodeDiagnosticTools } from '@/lib/xrpc/deployer-contract'
 import {
   getPublicKey,
   listNodeAssets,
@@ -43,6 +43,7 @@ import {
 } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { NodeFormDialog } from '../components/NodeFormDialog'
+import { DiagnosticToolsPanel } from '../components/DiagnosticToolsPanel'
 import { BootstrapDialog } from '../components/BootstrapDialog'
 import { OperationPanel } from '../components/OperationPanel'
 
@@ -90,6 +91,7 @@ export function NodeAssetsPage() {
   const [formMode, setFormMode] = useState<'create' | 'edit'>('create')
   const [formNode, setFormNode] = useState<NodeAsset | null>(null)
   const [bootstrapNode, setBootstrapNode] = useState<NodeAsset | null>(null)
+  const [toolCheck, setToolCheck] = useState<{ nodeId: string; tools?: NodeDiagnosticTools } | null>(null)
   const [testingId, setTestingId] = useState<string | null>(null)
   // 中转「下架接入」写在 t_dataplane_node.scheduling_status（台账 relay 永远 listed），单独拉取用于删除闸门。
   const [relayScheduling, setRelayScheduling] = useState<Record<string, string>>({})
@@ -177,9 +179,9 @@ export function NodeAssetsPage() {
   const deleteHint = (n: NodeAsset) => {
     if (!gateReady) return '删除条件暂时无法确认（依赖数据加载失败），请刷新页面重试'
     if (canDelete(n)) return '删除该服务器（不可恢复）'
-    if (n.node_type === 'relay') return '请先在「中转接入」下架接入，并迁移全部固定分配用户，再删除'
+    if (n.node_type === 'relay') return '请先在「入口节点」下架接入，并迁移全部固定分配用户，再删除'
     const count = outletCounts[n.node_id] ?? 0
-    return `该机名下还有 ${count} 条出口声明，请先在「落地出口」删行并发布（草稿删行 → 预览 → 发布），再删除`
+    return `该机名下还有 ${count} 条出口声明，请先在「出口节点」删行并发布（草稿删行 → 预览 → 发布），再删除`
   }
 
   // 置灰原因必须直接可见：只放 title 时用户看到的是一个不可点的按钮，不知道卡在哪。
@@ -191,14 +193,14 @@ export function NodeAssetsPage() {
       return {
         text: isolated ? '仍有固定分配用户未迁移' : '未下架接入',
         to: '/nodes?tab=relay',
-        label: '去中转接入',
+        label: '去入口节点',
       }
     }
     const count = outletCounts[n.node_id] ?? 0
     return {
       text: `还有 ${count} 条出口声明（下架不等于删除）`,
       to: '/nodes?tab=outlets',
-      label: '去落地出口',
+      label: '去出口节点',
     }
   }
 
@@ -258,7 +260,7 @@ export function NodeAssetsPage() {
     setTestingId(n.node_id)
     try {
       const res = await testConnection({ node_id: n.node_id })
-      if (res.connected) toast.success(`${n.node_id}：公钥连接正常`)
+      if (res.connected) { toast.success(`${n.node_id}：公钥连接正常`); setToolCheck({ nodeId: n.node_id, tools: res.diagnostic_tools }) }
       else toast.error(`${n.node_id}：连接失败 - ${res.message}`)
       await load(true)
     } catch (e) {
@@ -272,7 +274,7 @@ export function NodeAssetsPage() {
     <div>
       <PageHeader
         title="节点运维台"
-        description="中转 / 落地节点台账、带外公钥纳管与白名单批量运维操作；落地机需先删净出口声明、中转需先下架接入，才能删除台账。"
+        description="入口 / 出口节点台账、带外公钥纳管与白名单批量运维操作；出口服务器需先删净出口声明、入口需先下架接入，才能删除台账。"
         actions={
           <>
             <Button variant="outline" onClick={() => void load(false)} disabled={loading}>
@@ -336,8 +338,8 @@ export function NodeAssetsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">全部类型</SelectItem>
-              <SelectItem value="relay">中转节点</SelectItem>
-              <SelectItem value="landing">落地节点</SelectItem>
+              <SelectItem value="relay">入口节点</SelectItem>
+              <SelectItem value="landing">出口节点</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -366,7 +368,7 @@ export function NodeAssetsPage() {
           ) : nodes.length === 0 ? (
             <StateBlock
               title="暂无节点"
-              description="点击右上角「录入节点」登记第一台中转或落地节点，随后完成公钥纳管。"
+              description="点击右上角「录入节点」登记第一台入口或出口节点，随后完成公钥纳管。"
               action={
                 <Button size="sm" onClick={openCreate}>
                   <Plus className="h-4 w-4" />
@@ -418,7 +420,7 @@ export function NodeAssetsPage() {
                         <div className="text-xs text-muted-foreground">{n.display_name || '-'}</div>
                       </TableCell>
                       <TableCell className="text-xs">
-                        {n.node_type === 'relay' ? '中转' : n.node_type === 'landing' ? '落地' : n.node_type}
+                        {n.node_type === 'relay' ? '入口节点' : n.node_type === 'landing' ? '出口节点' : n.node_type}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {[n.region, n.idc, n.isp].filter(Boolean).join(' / ') || '-'}
@@ -493,6 +495,12 @@ export function NodeAssetsPage() {
 
       <OperationPanel selected={selectedNodes} onClearSelection={() => setSelectedIds([])} />
 
+      <Dialog open={!!toolCheck} onOpenChange={open => { if (!open) setToolCheck(null) }}>
+        <DialogContent className="max-w-2xl"><DialogHeader><DialogTitle>连接与工具检查 · {toolCheck?.nodeId}</DialogTitle><DialogDescription>公钥连接验证通过，网络诊断工具缺失不影响纳管。</DialogDescription></DialogHeader>
+          {toolCheck && <DiagnosticToolsPanel nodeId={toolCheck.nodeId} tools={toolCheck.tools} />}
+          <DialogFooter><Button variant="outline" onClick={() => setToolCheck(null)}>关闭</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
       <NodeFormDialog
         open={formOpen}
         mode={formMode}
@@ -514,13 +522,13 @@ export function NodeAssetsPage() {
             <DialogDescription>
               {deleteTarget?.node_type === 'relay' ? (
                 <>
-                  删除后这台中转机主数据会留档到「历史服务器」只读列表，并从「中转接入」「服务器台账」中移除；
+                  删除后这台入口服务器主数据会留档到「历史服务器」只读列表，并从「入口节点」「服务器台账」中移除；
                   接入记录与全部固定分配（含允许回退的松散固定）会在事务内清除，操作不可撤销。
                   当前必须先下架接入（isolated）并迁移所有固定分配用户。
                 </>
               ) : (
                 <>
-                  删除后这台落地机主数据会留档到「历史服务器」只读列表，并从「落地出口」「服务器台账」中移除；
+                  删除后这台出口服务器主数据会留档到「历史服务器」只读列表，并从「出口节点」「服务器台账」中移除；
                   其名下出口声明已提前通过发布流程删净，本次不再改动出口表，操作不可撤销。
                 </>
               )}
@@ -542,13 +550,13 @@ export function NodeAssetsPage() {
           <DialogHeader>
             <DialogTitle>请先迁移固定分配用户</DialogTitle>
             <DialogDescription>
-              这些用户被固定分配在该中转节点（包含允许回退的松散固定），下架或删除都不会自动解绑。
+              这些用户被固定分配在该入口节点（包含允许回退的松散固定），下架或删除都不会自动解绑。
               请逐个修改其固定分配，完成后再执行操作；本次未做任何变更。
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-48 space-y-1 overflow-y-auto rounded border p-2">
             {blockedUids?.map((uid) => (
-              <Link key={uid} to={`/users/relay/${uid}`} className="block font-mono text-xs text-primary underline">
+              <Link key={uid} to={`/users/entry/${uid}`} className="block font-mono text-xs text-primary underline">
                 {uid}
               </Link>
             ))}

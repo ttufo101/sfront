@@ -7,7 +7,7 @@ interface AppConfig {
   appVersion: string
   /** 设备类型，管理后台固定 pc */
   devType: string
-  /** 后台管理调用路径（统一网关） */
+  /** 后台管理调用路径（内部网关唯一入口，接入口已在 nginx 层归到 /adapi） */
   adminEndpoint: string
 }
 
@@ -19,6 +19,7 @@ export const config: AppConfig = {
   fileApiBase: (env.VITE_FILE_API_BASE ?? '').replace(/\/$/, ''),
   appVersion: env.VITE_APP_VERSION ?? 'v0.1.0',
   devType: env.VITE_DEV_TYPE ?? 'pc',
-  // 后台保留明文 JSON Body（HTTPS 入口照旧）；gatewaycs /csapi 的加密协议仅用于 Silent C 端。
-  adminEndpoint: '/startlandapi',
+  // 后台入口固定 /adapi（仅 www 域可达），由 nginx 改写后落到内部网关的 /startlandapi。
+  // 数据面机器入口是 /dcapi（gw 域），C 端加密入口是 /csapi（gatewaycs），本前端都不调用。
+  adminEndpoint: '/adapi',
 }

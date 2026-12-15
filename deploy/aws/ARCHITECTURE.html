@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starland 控制面 · AWS 三机部署架构</title>
+<style>
+:root{
+  --bg:#ffffff; --surface:#f7f8fb; --surface-2:#eef2f8;
+  --border:#e3e7ee; --border-strong:#ccd4e2;
+  --text:#161a20; --text-2:#5a6474; --text-3:#8b95a5;
+  --brand:#0052D9; --brand-soft:#eaf1fd; --brand-line:#c3d8fb;
+  --ok:#0b7a4b; --ok-soft:#e9f7f0;
+  --warn:#9a5b00; --warn-soft:#fff6e6; --warn-line:#f0d9a8;
+  --danger:#b3261e; --danger-soft:#fdeeec; --danger-line:#f3c9c4;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.75;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1080px;margin:0 auto;padding:0 32px}
+
+/* ── hero ── */
+.hero{border-bottom:1px solid var(--border);background:
+  linear-gradient(180deg,var(--brand-soft) 0%,rgba(255,255,255,0) 100%);
+  padding:56px 0 40px}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--brand);
+  font-weight:600;margin-bottom:14px}
+.hero h1{margin:0 0 16px;font-size:34px;line-height:1.25;font-weight:650;letter-spacing:-.01em}
+.lede{margin:0;max-width:760px;font-size:16px;color:var(--text-2);line-height:1.8}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:32px}
+.stat{background:rgba(255,255,255,.75);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.stat .k{font-size:22px;font-weight:650;letter-spacing:-.01em}
+.stat .l{font-size:12px;color:var(--text-2);margin-top:2px}
+
+/* ── toc ── */
+.toc{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);
+  backdrop-filter:saturate(180%) blur(8px);border-bottom:1px solid var(--border)}
+.toc .wrap{display:flex;gap:6px;overflow-x:auto;padding-top:10px;padding-bottom:10px}
+.toc a{flex:0 0 auto;font-size:13px;color:var(--text-2);text-decoration:none;
+  padding:5px 11px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+.toc a:hover{background:var(--brand-soft);color:var(--brand);border-color:var(--brand-line)}
+
+/* ── sections ── */
+main{padding:8px 0 72px}
+section{padding:44px 0 8px;border-bottom:1px solid var(--border)}
+section:last-of-type{border-bottom:none}
+h2{display:flex;align-items:baseline;gap:12px;margin:0 0 8px;font-size:23px;
+  font-weight:650;letter-spacing:-.01em}
+h2 .num{font-family:var(--mono);font-size:13px;font-weight:500;color:var(--brand);
+  background:var(--brand-soft);border:1px solid var(--brand-line);border-radius:6px;
+  padding:2px 7px;transform:translateY(-2px)}
+.sub{margin:0 0 24px;color:var(--text-2);font-size:14.5px;max-width:820px}
+h3{margin:30px 0 12px;font-size:16px;font-weight:600}
+p{margin:0 0 14px}
+strong{font-weight:650}
+
+/* ── table ── */
+.tw{overflow-x:auto;margin:16px 0 22px;border:1px solid var(--border);border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:13.5px;background:#fff}
+th{text-align:left;font-weight:600;font-size:12px;letter-spacing:.04em;color:var(--text-2);
+  background:var(--surface);padding:10px 14px;border-bottom:1px solid var(--border-strong);
+  white-space:nowrap}
+td{padding:10px 14px;border-bottom:1px solid var(--border);vertical-align:top;line-height:1.6}
+tr:last-child td{border-bottom:none}
+tbody tr:hover{background:var(--surface)}
+td code,th code,li code,p code{font-family:var(--mono);font-size:12.5px;
+  background:var(--surface-2);border:1px solid var(--border);border-radius:4px;
+  padding:1px 5px;color:#20304d}
+
+/* ── badge ── */
+.b{display:inline-block;font-size:11px;font-weight:600;line-height:1.6;padding:0 7px;
+  border-radius:999px;border:1px solid;white-space:nowrap;letter-spacing:.02em}
+.b-new{color:var(--brand);background:var(--brand-soft);border-color:var(--brand-line)}
+.b-chg{color:var(--warn);background:var(--warn-soft);border-color:var(--warn-line)}
+.b-old{color:var(--text-2);background:var(--surface);border-color:var(--border-strong)}
+.b-del{color:var(--danger);background:var(--danger-soft);border-color:var(--danger-line)}
+.port{font-family:var(--mono);font-size:12px;color:#20304d;background:var(--surface-2);
+  border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+
+/* ── callout ── */
+.cal{border:1px solid var(--border);border-left:3px solid var(--brand);border-radius:0 8px 8px 0;
+  background:var(--surface);padding:14px 18px;margin:18px 0 22px;font-size:14px}
+.cal .t{font-weight:650;font-size:13.5px;margin-bottom:5px;color:var(--brand)}
+.cal p:last-child{margin-bottom:0}
+.cal.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+.cal.warn .t{color:var(--warn)}
+.cal.danger{border-left-color:var(--danger);background:var(--danger-soft)}
+.cal.danger .t{color:var(--danger)}
+.cal.ok{border-left-color:var(--ok);background:var(--ok-soft)}
+.cal.ok .t{color:var(--ok)}
+
+/* ── code ── */
+pre{margin:14px 0 22px;background:#131a26;color:#dbe4f0;border-radius:10px;
+  padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.7}
+pre .c{color:#7d8da6}
+pre .k{color:#8fb8ff}
+pre .s{color:#a8e6a1}
+
+/* ── figure ── */
+figure{margin:20px 0 26px}
+.fig-box{border:1px solid var(--border);border-radius:12px;background:#fff;padding:10px 8px;
+  overflow-x:auto}
+figcaption{margin-top:10px;font-size:12.5px;color:var(--text-3);text-align:center}
+
+/* ── steps ── */
+ol.steps{list-style:none;counter-reset:s;padding:0;margin:18px 0 24px}
+ol.steps li{counter-increment:s;position:relative;padding:0 0 18px 42px;font-size:14px}
+ol.steps li::before{content:counter(s);position:absolute;left:0;top:1px;width:24px;height:24px;
+  border-radius:50%;background:var(--brand-soft);border:1px solid var(--brand-line);
+  color:var(--brand);font-size:12px;font-weight:650;display:flex;align-items:center;
+  justify-content:center;font-family:var(--mono)}
+ol.steps li:not(:last-child)::after{content:"";position:absolute;left:12px;top:28px;bottom:2px;
+  width:1px;background:var(--border)}
+ol.steps b{font-weight:650}
+
+ul.plain{margin:12px 0 20px;padding-left:18px}
+ul.plain li{margin-bottom:8px;font-size:14px}
+ul.plain li::marker{color:var(--brand)}
+
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:16px 0 22px}
+.kv .item{border:1px solid var(--border);border-radius:10px;padding:13px 15px;background:var(--surface)}
+.kv .item .h{font-size:12px;color:var(--text-3);letter-spacing:.04em;margin-bottom:4px}
+.kv .item .v{font-size:14px;font-weight:600}
+.kv .item .d{font-size:12.5px;color:var(--text-2);margin-top:3px;font-weight:400}
+
+footer{border-top:1px solid var(--border);padding:26px 0 44px;color:var(--text-3);font-size:12.5px}
+@media (max-width:820px){
+  .wrap{padding:0 18px}
+  .hero{padding:40px 0 28px}
+  .hero h1{font-size:26px}
+  .stats{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Starland 控制面 · 部署架构 v1</div>
+    <h1>AWS 三机部署架构</h1>
+    <p class="lede">
+      控制面收进单个 VPC，数据面留在 VPC 外。edge 是唯一持有公网地址的机器，同时承担入站反代、出站地址转换与部署发起；
+      app 承载全部业务进程与 MySQL；deployer 独立托管发布执行与全盘唯一的 KEK。取舍是用「可快速重建」替代「高可用」，省掉 ALB、NAT 网关、RDS 共约 $71/月。
+    </p>
+    <div class="stats">
+      <div class="stat"><div class="k">3 台</div><div class="l">EC2 实例</div></div>
+      <div class="stat"><div class="k">14 条</div><div class="l">服务链路（4 条新增）</div></div>
+      <div class="stat"><div class="k">约 $65</div><div class="l">月度固定成本</div></div>
+      <div class="stat"><div class="k">1 个</div><div class="l">公网入口（edge）</div></div>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="wrap">
+    <a href="#s1">机器分工</a>
+    <a href="#s2">网络骨架</a>
+    <a href="#s3">拓扑</a>
+    <a href="#s4">链路清单</a>
+    <a href="#s5">安全组</a>
+    <a href="#s6">服务落位</a>
+    <a href="#s7">部署通道</a>
+    <a href="#s8">必改配置</a>
+    <a href="#s9">故障域</a>
+    <a href="#s10">成本</a>
+    <a href="#s11">迁移顺序</a>
+    <a href="#s12">限制与待定</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<!-- 1 -->
+<section id="s1">
+  <h2><span class="num">01</span>机器分工</h2>
+  <p class="sub">分界线不按「服务分组」，只按<strong>是否持有公网地址</strong>来划。这样安全组可以全部写成「来源组」而不是「CIDR 加端口白名单」。</p>
+
+  <div class="tw"><table>
+    <thead><tr><th>角色</th><th>子网 / 地址</th><th>规格</th><th>职责</th><th>监听</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>edge</strong></td>
+        <td>公有 <code>10.0.1.141</code></td>
+        <td><code>t3.small</code> 2C2G + EIP</td>
+        <td>openresty 反代、静态站 <code>/opt/starland-admin-web</code>、iptables NAT、certbot 证书</td>
+        <td><span class="port">80</span> <span class="port">443</span></td>
+      </tr>
+      <tr>
+        <td><strong>app</strong></td>
+        <td>私有 <code>10.0.2.146</code></td>
+        <td><code>t3.medium</code> 2C4G</td>
+        <td>12 个业务进程 + 自建 MySQL</td>
+        <td><span class="port">12001</span> <span class="port">12002</span> <span class="port">8050</span> <span class="port">8010</span> <span class="port">8020</span> <span class="port">8030</span> <span class="port">8040</span> <span class="port">8060</span> <span class="port">8080</span> <span class="port">8081</span> <span class="port">8001</span> <span class="port">7010</span> <span class="port">3136</span></td>
+      </tr>
+      <tr>
+        <td><strong>deployer</strong></td>
+        <td>私有 <code>10.0.2.173</code></td>
+        <td><code>t3.micro</code> 2C1G</td>
+        <td>发布执行 worker、<code>/opt/deployer/master.key</code></td>
+        <td><span class="port">8080</span></td>
+      </tr>
+    </tbody>
+  </table></div>
+
+  <div class="cal">
+    <div class="t">deployer 独立成第三台，买到的是资源隔离，不是发布通道隔离</div>
+    <p>发布由「发起」和「执行」两段构成。deployer 独立只保住执行段——admin 挂了就没有回滚按钮可点，deployer 活着也只能干等。真正买到的是两件事：<strong>内存</strong>（发布 60MB 制品时峰值 +200MB，不再和 MySQL 抢同一块 4G）与<strong>磁盘</strong>（制品临时落地不再和 binlog 抢根盘）。外加一处安全收益：KEK 不再和业务代码躺在一块盘上。</p>
+  </div>
+</section>
+
+<!-- 2 -->
+<section id="s2">
+  <h2><span class="num">02</span>网络骨架</h2>
+  <p class="sub">一句话记住：<strong>NAT 在公有子网，路由在私有子网。</strong></p>
+
+  <div class="kv">
+    <div class="item"><div class="h">VPC</div><div class="v">10.0.0.0/16</div><div class="d">单 AZ</div></div>
+    <div class="item"><div class="h">公有子网</div><div class="v">10.0.1.0/24</div><div class="d">0.0.0.0/0 → igw</div></div>
+    <div class="item"><div class="h">私有子网</div><div class="v">10.0.2.0/24</div><div class="d">0.0.0.0/0 → eni-061ff84ccbb3d1504</div></div>
+    <div class="item"><div class="h">弹性 IP（已绑定）</div><div class="v">54.215.37.182</div><div class="d">域名 A 记录 + 数据面白名单</div></div>
+  </div>
+
+  <p>私有子网那条路由指向 edge 的<strong>网卡 ID</strong>（不是实例 ID）。NAT 本身必须能把包送出去，所以它天然只能在公有子网——它需要「IGW 路由 + 公网地址」这两样东西。私有子网里除了这条路由，<strong>实例上什么都不用配</strong>。</p>
+
+<pre><span class="c"># edge 上：开转发 + 源地址转换 + 关检查（三步缺一不可）</span>
+echo <span class="s">'net.ipv4.ip_forward = 1'</span> &gt; /etc/sysctl.d/99-nat.conf &amp;&amp; sysctl -p /etc/sysctl.d/99-nat.conf
+
+iptables -t nat -A POSTROUTING -o eth0 -s 10.0.0.0/16 -j MASQUERADE
+<span class="c"># 持久化：apt install iptables-persistent，或写 systemd oneshot</span>
+
+aws ec2 modify-instance-attribute --instance-id i-xxx --no-source-dest-check
+<span class="c"># AWS 默认丢弃源 IP 不是自己的包，NAT 转发的包源 IP 恰好是别人的</span></pre>
+
+<pre><span class="c"># 私有子网路由表：加一条默认路由指向 edge 网卡</span>
+aws ec2 create-route --route-table-id rtb-private \
+  --destination-cidr-block 0.0.0.0/0 \
+  --network-interface-id eni-edge
+
+<span class="c"># 验证（在私有子网机器上）</span>
+ip route get 1.1.1.1        <span class="c"># via 10.0.1.141 dev eth0 src 10.0.2.173</span>
+curl -s --max-time 5 ifconfig.me   <span class="c"># 返回 edge 的 EIP</span></pre>
+
+  <div class="cal danger">
+    <div class="t">四个会踩的坑</div>
+    <p><strong>别往 main 路由表加规则</strong>——未显式关联的子网都会跟着走，公有子网立刻全断。每个子网显式关联自己的路由表。<br>
+    <strong>目标类型选「网络接口」不选「实例」</strong>，实例变双网卡时有歧义。<br>
+    <strong><code>0.0.0.0/0</code> 只能有一条</strong>，先 <code>delete-route</code> 再建。<br>
+    <strong>edge 被终止后路由变 <code>blackhole</code></strong>，给 <code>State != active</code> 配一条告警，比等用户报障早得多。</p>
+  </div>
+
+  <div class="cal ok">
+    <div class="t">当前进度（2026-12-12 实测）</div>
+    <p><strong>edge 侧已完成</strong>：<code>ip_forward=1</code>（<code>/etc/sysctl.d/99-vpc-nat.conf</code>）、<code>MASQUERADE -s 10.0.0.0/16</code>、<code>TCPMSS --clamp-mss-to-pmtu</code>（mangle FORWARD）；持久化在 <code>vpc-nat.service</code>（enabled + active），改动前规则备份于 <code>/root/iptables.bak-pre-nat</code>。<br>
+    <strong>仍待完成</strong>：控制台关闭 edge 的源/目标检查、私有子网路由表新增 <code>0.0.0.0/0 → eni-061ff84ccbb3d1504</code>。这两步之前，私有子网出网仍是黑洞。</p>
+  </div>
+</section>
+
+<!-- 3 -->
+<section id="s3">
+  <h2><span class="num">03</span>拓扑</h2>
+  <p class="sub">箭头方向即发起方向。蓝色为入站、琥珀为出站、灰色为 VPC 内互访。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 600" width="960" role="img" style="display:block;max-width:100%;height:auto">
+        <title>Starland AWS 三机拓扑</title>
+        <desc>外部客户端、支付网关、数据面节点、运维终端经 edge 进入 VPC，app 与 deployer 在私有子网内，制品经 S3 Gateway Endpoint 拉取。</desc>
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <!-- VPC -->
+        <rect x="200" y="40" width="750" height="530" rx="18" fill="#f7f8fb" stroke="#ccd4e2" stroke-width="1" stroke-dasharray="5 4"/>
+        <text x="222" y="66" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" fill="#5a6474">VPC 10.0.0.0/16 · 单 AZ</text>
+
+        <!-- 公有子网 -->
+        <rect x="222" y="82" width="200" height="466" rx="12" fill="#eaf1fd" stroke="#c3d8fb" stroke-width="1"/>
+        <text x="238" y="104" font-size="12" fill="#0052D9" font-weight="600">公有子网 10.0.1.0/24</text>
+
+        <!-- 私有子网 -->
+        <rect x="460" y="82" width="470" height="466" rx="12" fill="#eef2f8" stroke="#ccd4e2" stroke-width="1"/>
+        <text x="476" y="104" font-size="12" fill="#5a6474" font-weight="600">私有子网 10.0.2.0/24 · 零公网地址</text>
+
+        <!-- edge -->
+        <rect x="240" y="190" width="165" height="175" rx="10" fill="#ffffff" stroke="#0052D9" stroke-width="1.2"/>
+        <text x="322" y="216" font-size="15" font-weight="650" fill="#161a20" text-anchor="middle">edge</text>
+        <text x="322" y="234" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" fill="#5a6474" text-anchor="middle">10.0.1.141 + EIP</text>
+        <line x1="256" y1="246" x2="389" y2="246" stroke="#e3e7ee" stroke-width="1"/>
+        <text x="322" y="264" font-size="12" fill="#161a20" text-anchor="middle">openresty · 静态站</text>
+        <text x="322" y="284" font-size="12" fill="#161a20" text-anchor="middle">iptables NAT</text>
+        <text x="322" y="304" font-size="12" fill="#161a20" text-anchor="middle">certbot 证书</text>
+        <text x="322" y="334" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" fill="#0052D9" text-anchor="middle">80 · 443</text>
+
+        <!-- app -->
+        <rect x="485" y="100" width="255" height="205" rx="10" fill="#ffffff" stroke="#0052D9" stroke-width="1.2"/>
+        <text x="612" y="126" font-size="15" font-weight="650" fill="#161a20" text-anchor="middle">app</text>
+        <text x="612" y="144" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" fill="#5a6474" text-anchor="middle">10.0.2.146</text>
+        <line x1="501" y1="156" x2="724" y2="156" stroke="#e3e7ee" stroke-width="1"/>
+        <text x="612" y="175" font-size="12" fill="#161a20" text-anchor="middle">12 个业务进程 + MySQL</text>
+        <text x="612" y="199" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" fill="#5a6474" text-anchor="middle">12001 12002 8050</text>
+        <text x="612" y="217" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" fill="#5a6474" text-anchor="middle">8010 8020 8030 8040</text>
+        <text x="612" y="235" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" fill="#5a6474" text-anchor="middle">8060 8080 8081 8001 7010</text>
+        <text x="612" y="261" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" fill="#0052D9" text-anchor="middle">MySQL :3136</text>
+
+        <!-- deployer -->
+        <rect x="485" y="375" width="255" height="120" rx="10" fill="#ffffff" stroke="#0052D9" stroke-width="1.2"/>
+        <text x="612" y="401" font-size="15" font-weight="650" fill="#161a20" text-anchor="middle">deployer</text>
+        <text x="612" y="419" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" fill="#5a6474" text-anchor="middle">10.0.2.173</text>
+        <line x1="501" y1="431" x2="724" y2="431" stroke="#e3e7ee" stroke-width="1"/>
+        <text x="612" y="450" font-size="12" fill="#161a20" text-anchor="middle">发布执行 · master.key</text>
+        <text x="612" y="474" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" fill="#0052D9" text-anchor="middle">8080</text>
+
+        <!-- S3 EP -->
+        <rect x="790" y="375" width="125" height="100" rx="10" fill="#ffffff" stroke="#8b95a5" stroke-width="1" stroke-dasharray="4 3"/>
+        <text x="852" y="400" font-size="13" font-weight="600" fill="#161a20" text-anchor="middle">S3 端点</text>
+        <text x="852" y="419" font-size="11.5" fill="#5a6474" text-anchor="middle">Gateway EP</text>
+        <text x="852" y="437" font-size="11.5" fill="#5a6474" text-anchor="middle">不占 NAT</text>
+        <text x="852" y="455" font-size="11.5" fill="#5a6474" text-anchor="middle">不计流量</text>
+
+        <!-- 外部：客户端 -->
+        <rect x="12" y="92" width="150" height="46" rx="9" fill="#ffffff" stroke="#ccd4e2" stroke-width="1"/>
+        <text x="87" y="112" font-size="12.5" fill="#161a20" text-anchor="middle">浏览器 / C 端</text>
+        <text x="87" y="128" font-size="11" fill="#8b95a5" text-anchor="middle">后台与 App</text>
+
+        <!-- 外部：支付 -->
+        <rect x="12" y="172" width="150" height="46" rx="9" fill="#ffffff" stroke="#ccd4e2" stroke-width="1"/>
+        <text x="87" y="192" font-size="12.5" fill="#161a20" text-anchor="middle">支付网关</text>
+        <text x="87" y="208" font-size="11" fill="#8b95a5" text-anchor="middle">/notify 回调</text>
+
+        <!-- 外部：数据面 -->
+        <rect x="12" y="318" width="150" height="66" rx="9" fill="#ffffff" stroke="#ccd4e2" stroke-width="1"/>
+        <text x="87" y="338" font-size="12.5" fill="#161a20" text-anchor="middle">数据面节点 ×4</text>
+        <text x="87" y="356" font-size="11" fill="#8b95a5" text-anchor="middle">relay / landing</text>
+        <text x="87" y="372" font-size="11" fill="#8b95a5" text-anchor="middle">VPC 外 · 有公网 IP</text>
+
+        <!-- 外部：运维 -->
+        <rect x="12" y="440" width="150" height="46" rx="9" fill="#ffffff" stroke="#ccd4e2" stroke-width="1"/>
+        <text x="87" y="460" font-size="12.5" fill="#161a20" text-anchor="middle">运维终端</text>
+        <text x="87" y="476" font-size="11" fill="#8b95a5" text-anchor="middle">SSM Session</text>
+
+        <!-- 连接线：入站 -->
+        <line x1="162" y1="115" x2="235" y2="212" stroke="#0052D9" stroke-width="1.4" fill="none" marker-end="url(#ah)"/>
+        <text x="183" y="176" font-size="11" fill="#0052D9">443</text>
+
+        <line x1="162" y1="195" x2="235" y2="252" stroke="#0052D9" stroke-width="1.4" fill="none" marker-end="url(#ah)"/>
+        <text x="180" y="240" font-size="11" fill="#0052D9">443</text>
+
+        <!-- edge → app -->
+        <line x1="405" y1="230" x2="480" y2="195" stroke="#0052D9" stroke-width="1.4" fill="none" marker-end="url(#ah)"/>
+        <text x="408" y="176" font-size="10" fill="#0052D9">12001 12002</text>
+        <text x="408" y="190" font-size="10" fill="#0052D9">8080 8001</text>
+
+        <!-- app ↔ deployer -->
+        <line x1="585" y1="305" x2="585" y2="370" stroke="#5a6474" stroke-width="1.3" fill="none" marker-end="url(#ah)"/>
+        <text x="592" y="343" font-size="11" fill="#5a6474">8080 RPC</text>
+
+        <line x1="690" y1="375" x2="690" y2="310" stroke="#5a6474" stroke-width="1.3" fill="none" marker-end="url(#ah)"/>
+        <text x="697" y="348" font-size="11" fill="#5a6474">3136 SQL</text>
+
+        <!-- deployer → 数据面（经 NAT） -->
+        <path d="M485 448 L168 448 L168 348" stroke="#9a5b00" stroke-width="1.4" fill="none" marker-end="url(#ah)"/>
+        <text x="212" y="436" font-size="10.5" fill="#9a5b00">22 · 源 IP 改写为 EIP</text>
+
+        <!-- 数据面 → edge 心跳 -->
+        <line x1="162" y1="330" x2="236" y2="312" stroke="#0052D9" stroke-width="1.4" fill="none" marker-end="url(#ah)" stroke-dasharray="5 3"/>
+        <text x="170" y="302" font-size="10.5" fill="#0052D9">443 心跳</text>
+
+        <!-- app / deployer → S3 -->
+        <path d="M740 270 L788 400" stroke="#8b95a5" stroke-width="1.3" fill="none" marker-end="url(#ah)"/>
+        <path d="M740 448 L788 440" stroke="#8b95a5" stroke-width="1.3" fill="none" marker-end="url(#ah)"/>
+        <text x="750" y="330" font-size="10.5" fill="#8b95a5">自拉制品</text>
+
+        <!-- 底注 -->
+        <text x="222" y="556" font-size="11" fill="#8b95a5">NAT 只在 edge 上；私有子网里除一条默认路由外无需任何配置</text>
+      </svg>
+    </div>
+    <figcaption>图 1 · 整体拓扑。edge 同时是业务入口、唯一出口与部署发起机，三者合一也是它成为单点的原因。</figcaption>
+  </figure>
+</section>
+
+<!-- 4 -->
+<section id="s4">
+  <h2><span class="num">04</span>14 条链路</h2>
+  <p class="sub">第 8、9、10、12 条是这次拆分后真正多出来的依赖，每一条都对应一个配置项或安全组规则。</p>
+
+  <div class="tw"><table>
+    <thead><tr><th>#</th><th>链路</th><th>端口</th><th>性质</th><th>迁移动作</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>浏览器 → edge</td><td><span class="port">443</span></td><td><span class="b b-old">原有</span></td><td>DNS 指向 EIP</td></tr>
+      <tr><td>2</td><td>edge → 静态站</td><td>本地文件</td><td><span class="b b-old">原有</span></td><td>部署路径不变</td></tr>
+      <tr><td>3</td><td>edge → app 网关</td><td><span class="port">12001</span></td><td><span class="b b-chg">改动</span></td><td>原来公网直连，改内网反代</td></tr>
+      <tr><td>4</td><td>edge → app csapi</td><td><span class="port">12002</span></td><td><span class="b b-chg">改动</span></td><td>同上，顺带消除未收紧的来源</td></tr>
+      <tr><td>5</td><td>edge → app fileupload</td><td><span class="port">8080</span></td><td><span class="b b-chg">改动</span></td><td>原来同机回环，现在跨机</td></tr>
+      <tr><td>6</td><td>edge → app epusdt 回调</td><td><span class="port">8001</span></td><td><span class="b b-chg">改动</span></td><td>回调地址换成新域名</td></tr>
+      <tr><td>7</td><td>网关 → 7 个后端 gRPC</td><td><code>127.0.0.1</code></td><td><span class="b b-old">原有</span></td><td>不变</td></tr>
+      <tr><td>8</td><td>网关 → deployer</td><td><span class="port">8080</span></td><td><span class="b b-new">新增</span></td><td>跨机内网，安全组组引用</td></tr>
+      <tr><td>9</td><td>deployer → MySQL</td><td><span class="port">3136</span></td><td><span class="b b-new">新增</span></td><td><code>bind-address</code> + 第二条授权</td></tr>
+      <tr><td>10</td><td>deployer → edge 推静态站</td><td><span class="port">22</span></td><td><span class="b b-new">新增</span></td><td>不再同机，走 VPC 内网 SSH</td></tr>
+      <tr><td>11</td><td>deployer → 数据面节点</td><td><span class="port">22</span></td><td><span class="b b-old">原有</span></td><td>源 IP 变 EIP，白名单同步</td></tr>
+      <tr><td>12</td><td>数据面节点 → edge 心跳</td><td><span class="port">443</span></td><td><span class="b b-new">新增</span></td><td><code>gateway_url</code> 指向公网域名</td></tr>
+      <tr><td>13</td><td>app / deployer → S3</td><td><span class="port">443</span></td><td><span class="b b-new">新增</span></td><td>Gateway Endpoint，不走 NAT</td></tr>
+      <tr><td>14</td><td>运维 → SSM → 三台</td><td><span class="port">443</span></td><td><span class="b b-new">新增</span></td><td>agent 主动出站，经 edge NAT</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="cal ok">
+    <div class="t">第 7 条顺带消掉一个历史问题</div>
+    <p>现在 <code>deployer.gateway_url</code> 是 <code>http://47.120.10.73:12001/startlandapi</code>，HY 本机中继连它要绕一圈公网，记在 P2 里。迁移后所有数据面节点都在 VPC 外，唯一可达入口就是 edge 的公网域名，<strong>没有任何节点存在「更优的本地地址」</strong>——按节点覆盖这个需求自动消失，那条 P2 可以直接结案。</p>
+  </div>
+</section>
+
+<!-- 5 -->
+<section id="s5">
+  <h2><span class="num">05</span>安全组矩阵</h2>
+  <p class="sub">全部用组 ID 引用，不用 CIDR。换机器、加机器都不用改规则。</p>
+
+  <div class="tw"><table>
+    <thead><tr><th>源</th><th>目标</th><th>端口</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>0.0.0.0/0</code></td><td>edge-sg</td><td><span class="port">80</span> <span class="port">443</span></td><td>唯一对外入口；<strong>不开 22</strong>，管理走 SSM</td></tr>
+      <tr><td>app-sg</td><td>edge-sg</td><td><span class="port">22</span> + <code>all</code></td><td>22 推静态站；<code>all</code> 是 NAT 入口</td></tr>
+      <tr><td>deployer-sg</td><td>edge-sg</td><td><span class="port">22</span> + <code>all</code></td><td>同上</td></tr>
+      <tr><td>edge-sg</td><td>app-sg</td><td><span class="port">12001</span> <span class="port">12002</span> <span class="port">8080</span> <span class="port">8001</span></td><td>反代</td></tr>
+      <tr><td>app-sg</td><td>deployer-sg</td><td><span class="port">8080</span></td><td>网关调发布 RPC</td></tr>
+      <tr><td>deployer-sg</td><td>app-sg</td><td><span class="port">3136</span></td><td>连库</td></tr>
+      <tr><td>app-sg</td><td>app-sg</td><td><code>all</code></td><td>自引用（同机走回环，实际不触发）</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="cal warn">
+    <div class="t">NAT 入口规则必须覆盖两个来源组</div>
+    <p>app 和 deployer 都要出网。少写一条，那台机器的表现就是<strong>「内网全通、公网全超时」</strong>，而且没有任何报错——包被送进一个不响应的网卡。这一条是整套网络里最容易漏、最难查的。</p>
+  </div>
+</section>
+
+<!-- 6 -->
+<section id="s6">
+  <h2><span class="num">06</span>服务落位与启动顺序</h2>
+  <p class="sub"><code>deploy-one.sh</code> 现有的顺序（Deployer → Admin → wigatewayin）是增量场景，全量首次必须按依赖走。</p>
+
+  <div class="tw"><table>
+    <thead><tr><th>序</th><th>服务</th><th>端口</th><th>依赖</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td><strong>MySQL</strong></td><td><span class="port">3136</span></td><td>—</td><td>端口保持 3136，DSN 除 host 一行不动</td></tr>
+      <tr><td>2</td><td>uidflake</td><td><span class="port">7010</span></td><td>—</td><td>ID 生成</td></tr>
+      <tr><td>3</td><td>vfcode</td><td><span class="port">8020</span></td><td>—</td><td>验证码</td></tr>
+      <tr><td>4</td><td>login</td><td><span class="port">8010</span></td><td>uidflake、vfcode、MySQL</td><td>签发 <code>UserId</code> / <code>TokenType</code></td></tr>
+      <tr><td>5</td><td>starcore</td><td><span class="port">8030</span></td><td>MySQL</td><td>客户端版本</td></tr>
+      <tr><td>6</td><td>order</td><td><span class="port">8040</span></td><td>starcore</td><td>订单</td></tr>
+      <tr><td>7</td><td>fileupload</td><td><span class="port">8080</span> <span class="port">8081</span></td><td>MySQL</td><td>8081 是回环内部接口，只反代 8080</td></tr>
+      <tr><td>8</td><td>feedback</td><td><span class="port">8060</span></td><td>fileupload</td><td>取图走 fileupload</td></tr>
+      <tr><td>9</td><td>epusdt</td><td><span class="port">8001</span></td><td>MySQL</td><td>回调地址换新域名</td></tr>
+      <tr><td>10</td><td>admin</td><td><span class="port">8050</span></td><td>starcore、fileupload、login</td><td><code>file_service</code> 指向 <code>127.0.0.1:8081</code>，同机后反而变简单</td></tr>
+      <tr><td>11</td><td>wigatewayin</td><td><span class="port">12001</span></td><td>后端 7 个 gRPC</td><td>放最后</td></tr>
+      <tr><td>12</td><td>gatewaycs</td><td><span class="port">12002</span></td><td>同上</td><td>放最后</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>两个网关放最后，因为它们一启动就会连那 7 个后端。先起会刷一屏 <code>connection refused</code>——虽然会自己重连，但日志脏了以后排查会受影响。</p>
+
+  <div class="cal">
+    <div class="t">容量核算</div>
+    <p>11 个 Go 服务按 70MB RSS 计约 770MB，MySQL buffer pool 1G，系统与 agent 约 400MB，稳态约 <strong>2.5G / 4G</strong>。发布瞬时峰值 +200MB。<strong>buffer pool 不要设 2G</strong>——稳态会到 3.5G，一次发布就触及 OOM killer，而它会优先杀掉 RSS 最大的进程，通常正是 MySQL。</p>
+  </div>
+</section>
+
+<!-- 7 -->
+<section id="s7">
+  <h2><span class="num">07</span>部署通道</h2>
+
+  <div class="cal danger">
+    <div class="t">私有子网里的控制面服务，现在进不了发布中心</div>
+    <p><code>release-center.md</code> §13 决策 #30：<code>service_type</code> 在 P0 只有 <code>relay</code> / <code>landing</code>，<code>control</code> / <code>web</code> 是后续迭代。这不是「先临时用着」，而是<strong>控制面机器无法登记为部署目标</strong>。如果强行登记成 <code>landing</code>，<code>proxyrender.buildRelay()</code> 会把它当成未被出口引用的落地机，配置里立刻多出 <code>hy2-app-10-0-2-10</code> 这类死 outbound，每次发布都会带上。</p>
+  </div>
+
+  <div class="tw"><table>
+    <thead><tr><th>通道</th><th>谁执行</th><th>目标</th><th>现状</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>A · <code>ops/deploy-one.sh</code></strong></td>
+        <td>从 edge 发起，SSH 内网 22</td>
+        <td>app 上 12 个进程 + deployer</td>
+        <td><span class="b b-new">现在唯一可用</span></td>
+      </tr>
+      <tr>
+        <td><strong>B · 发布中心</strong></td>
+        <td>deployer worker，SSH 到节点</td>
+        <td>mihomo / hysteria</td>
+        <td><span class="b b-old">已在跑，迁移后不变</span></td>
+      </tr>
+    </tbody>
+  </table></div>
+
+  <p>要让「除 deployer 外都能后台发布」成真，前提是给 <code>service_type</code> 加 <code>control</code>：DB 校验放宽、<code>proxyrender</code> 显式跳过 control、应用定义 <code>requires_identity=0</code>、发布目标的机器选择器支持控制面。这是中等改动，不是配置项。</p>
+
+  <h3>Bootstrap 顺序（有死锁）</h3>
+  <p>deployer 装好之前，没有任何东西能 SSH 部署 app 上的服务；deployer 和 app 都没有公网 IP，出网要靠 edge 的 NAT；SSM 也走 NAT。所以顺序固定：</p>
+
+  <ol class="steps">
+    <li><b>edge 先起。</b>它不通，另外两台连 <code>apt install</code> 都会挂住且不报错——这是最耗时的一种排查。</li>
+    <li><b>app / deployer 基础环境。</b>AMI 或 user-data 只做幂等的事：装包、建 <code>deployer</code> 账号 + <code>NOPASSWD</code> sudo、放公钥、SSM agent、chrony、<code>sysctl</code>。<strong>不预置业务二进制</strong>——否则重建一台会和线上版本不一致，比不重建更糟。</li>
+    <li><b>MySQL 初始化 + 导入。</b>旧库 dump/restore，字符集、时区、<code>sql_mode</code> 手工对齐。</li>
+    <li><b>app 上 12 个进程。</b>按第 06 节的依赖顺序。</li>
+    <li><b>deployer 最后。</b>连同 <code>/opt/deployer/master.key</code> 一起搬。</li>
+    <li><b>纳管验证。</b><code>TestConnection</code> 只建会话不写入，先过这一关。</li>
+  </ol>
+
+  <h3>无公网机器怎么拿到第一批二进制</h3>
+  <div class="tw"><table>
+    <thead><tr><th>方式</th><th>做法</th><th>适用</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>S3 自拉</strong>（推荐）</td>
+        <td>edge 上 <code>aws s3 cp</code> 上传，目标机 <code>curl</code> 预签名 URL 自取，走 Gateway Endpoint</td>
+        <td>日常发布与首次部署。全程 VPC 内、不计流量、不出 NAT</td>
+      </tr>
+      <tr>
+        <td><strong>AMI 预置</strong></td>
+        <td>二进制烤进镜像，起机即在位</td>
+        <td>只保基础环境与重建提速，不保业务制品</td>
+      </tr>
+      <tr>
+        <td><strong>SSM 端口转发</strong></td>
+        <td><code>AWS-StartPortForwardingSession</code> 把 22 转到本地再 <code>scp</code></td>
+        <td>仅应急。慢，且需要本地凭证</td>
+      </tr>
+    </tbody>
+  </table></div>
+
+<pre><span class="c"># 目标机自拉 + 校验，校验不过不 mv</span>
+curl -f --retry 3 --retry-delay 2 -o /opt/app/app.new <span class="s">"&lt;presigned-url&gt;"</span>
+echo <span class="s">"&lt;sha256&gt;  /opt/app/app.new"</span> | sha256sum -c - || exit 1
+chmod 0755 /opt/app/app.new &amp;&amp; mv -f /opt/app/app.new /opt/app/app</pre>
+</section>
+
+<!-- 8 -->
+<section id="s8">
+  <h2><span class="num">08</span>必须改的配置</h2>
+
+  <div class="tw"><table>
+    <thead><tr><th>位置</th><th>新值</th><th>填错的后果</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><code>deployer.gateway_url</code></td>
+        <td><code>https://&lt;公网域名&gt;/startlandapi</code></td>
+        <td>填私有域名：签发当天一切正常，等节点下次重启才全部失联</td>
+      </tr>
+      <tr>
+        <td>MySQL <code>bind-address</code></td>
+        <td><code>10.0.2.146</code></td>
+        <td>留 <code>127.0.0.1</code>：deployer 连不上，发布中心全哑</td>
+      </tr>
+      <tr>
+        <td>MySQL 授权</td>
+        <td><code>'u'@'localhost'</code> + <code>'u'@'10.0.2.173'</code></td>
+        <td>少建第二条：<code>Access denied</code>，报错出现在发布中心而非数据库</td>
+      </tr>
+      <tr>
+        <td>deployer 的 DSN</td>
+        <td><code>tcp(app.internal.starland:3136)</code></td>
+        <td>端口仍是 3136，只有 host 变了</td>
+      </tr>
+      <tr>
+        <td>C 端 base URL</td>
+        <td><code>https://&lt;域名&gt;/startlandapi</code>、<code>/csapi</code></td>
+        <td>上线后再改 = 全网强制升级，现在改成本最低</td>
+      </tr>
+      <tr>
+        <td>数据面防火墙白名单</td>
+        <td>edge 的 EIP</td>
+        <td>旧 IP <code>47.120.10.73</code> 的白名单要同步清理</td>
+      </tr>
+    </tbody>
+  </table></div>
+
+  <div class="cal warn">
+    <div class="t">两处「不在发布范围内」的资产要手工搬</div>
+    <p><strong>一是 <code>/opt/deployer/master.key</code></strong>，全盘唯一 KEK，不在 DB、不在制品、不跟二进制走。缺了它所有部署报 <code>decrypt deploy secret</code>。<br>
+    <strong>二是 4 台节点的 <code>/etc/starland/node-identity</code></strong>，这是本机状态，<code>§13 决策 #25</code> 明确不进版本、随机器永久保留。切流顺序只能是「新网关起 → 逐台改 <code>gateway-url</code> → 观察心跳 → 再停旧网关」，反过来就是所有节点同时失联。</p>
+  </div>
+</section>
+
+<!-- 9 -->
+<section id="s9">
+  <h2><span class="num">09</span>故障域</h2>
+
+  <div class="tw"><table>
+    <thead><tr><th>挂哪</th><th>后台</th><th>发布</th><th>用户 VPN</th><th>运维通道</th></tr></thead>
+    <tbody>
+      <tr><td><strong>edge</strong></td><td>全断</td><td>全断</td><td><span class="b b-old">不受影响</span></td><td><strong>也断</strong></td></tr>
+      <tr><td><strong>app</strong></td><td>全断</td><td>断</td><td><span class="b b-old">不受影响</span></td><td>可进 deployer</td></tr>
+      <tr><td><strong>deployer</strong></td><td>正常</td><td>断</td><td><span class="b b-old">不受影响</span></td><td>正常</td></tr>
+      <tr><td><strong>MySQL</strong></td><td>全断</td><td>全断</td><td><span class="b b-old">不受影响</span></td><td>正常</td></tr>
+      <tr><td><strong>单台数据面</strong></td><td>正常</td><td>正常</td><td>该节点用户断</td><td>正常</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>需要精确一点：<strong>edge 挂了，app 上的进程仍在跑</strong>。它们启动不依赖出网，只依赖本地 MySQL。断的只有三样——外部访问（反代在 edge）、SSM（出网在 edge）、S3 拉取。所以恢复优先级是「先救 edge 的反代和 NAT，不用碰 app」。</p>
+
+  <p>edge 是<strong>业务入口 + 唯一出口 + 运维通道</strong>三合一的单点，这是压缩成本的必然代价。补偿方式只有一个：把 edge 做成 <strong>AMI</strong>（不只是写 user-data），重建路径是「起一台 → 绑回原 EIP → 改一条私有路由」，目标 15 分钟内完成。certbot 证书也要纳入备份，否则重建后重新签发会撞 Let's Encrypt 频率限制。</p>
+
+  <p>MySQL 是第二个单点，而且拆分 deployer 没有拆掉它——它同时被 app 的 11 个服务和 deployer 依赖。这两件事不要混在一起算收益。</p>
+</section>
+
+<!-- 10 -->
+<section id="s10">
+  <h2><span class="num">10</span>成本</h2>
+  <p class="sub">us-east-1 按需价、每月 730 小时。下单前建议用 AWS Pricing Calculator 复核。</p>
+
+  <div class="tw"><table>
+    <thead><tr><th>项</th><th>规格</th><th>月费</th></tr></thead>
+    <tbody>
+      <tr><td>edge</td><td><code>t3.small</code> + EIP</td><td>$15.20 + $3.65</td></tr>
+      <tr><td>app</td><td><code>t3.medium</code></td><td>$30.40</td></tr>
+      <tr><td>deployer</td><td><code>t3.micro</code></td><td>$7.59</td></tr>
+      <tr><td>EBS</td><td>3 × 20GB gp3</td><td>$4.80</td></tr>
+      <tr><td>S3 + CloudFront</td><td>50GB 存储，1TB 内出站</td><td>约 $1.20</td></tr>
+      <tr><td colspan="2"><strong>合计</strong></td><td><strong>约 $65</strong></td></tr>
+    </tbody>
+  </table></div>
+
+  <p>省掉的是 ALB $19 + NAT 网关 $37 + RDS $15，共约 $71/月。代价是高可用与托管能力，用「AMI + user-data + 每日快照」的可重建能力替代。</p>
+
+  <div class="cal">
+    <div class="t">这笔账的失效点</div>
+    <p>省钱来自砍掉「高可用」和「托管」两项付费能力。当系统还没上线、无真实用户时，出问题重建 20 分钟可以接受，这笔交换划算；一旦有付费用户，重建窗口就变成事故，交换立刻失效——那时的切换信号是「停机 20 分钟会造成可感知损失」，而不是某个成本阈值。</p>
+  </div>
+</section>
+
+<!-- 11 -->
+<section id="s11">
+  <h2><span class="num">11</span>迁移顺序</h2>
+
+  <ol class="steps">
+    <li><b>建基础设施，不切流量。</b>VPC、子网、路由、安全组、三台实例。此时旧环境照常对外服务。</li>
+    <li><b>内网联调 14 条链路。</b>重点验 NAT（<code>curl ifconfig.me</code> 返回 EIP）和跨机连库（<code>mysql -h 10.0.2.146 -P 3136</code>）。这一步不通过，后面全是白忙。</li>
+    <li><b>数据迁移。</b>MySQL dump/restore + <code>master.key</code> 拷贝 + 4 台节点的身份文件核对。</li>
+    <li><b>部署服务。</b>按第 06 节顺序用 <code>deploy-one.sh</code> 全量铺一遍。</li>
+    <li><b>DNS 切流。</b>TTL 提前降到 60，切完观察期至少一个 TTL。</li>
+    <li><b>逐台改节点 <code>gateway-url</code>。</b>改一台、重启 mihomo、查后台心跳、在 edge 访问日志确认来源 IP，再动下一台。<strong>期间旧网关不能停</strong>，否则分不清心跳是通新地址还是旧地址还在响应。</li>
+    <li><b>停旧环境。</b>确认数据面白名单已切到 EIP、所有心跳来自新入口之后再做。</li>
+  </ol>
+
+  <div class="cal danger">
+    <div class="t">第 6 步有两个硬约束</div>
+    <p><strong>权限必须保持 <code>0600 root</code></strong>，改成 0644 后 mihomo 判定不安全直接拒绝启动。<br>
+    <strong>改法必须是「备份 → 写临时文件 → 校验 3 行 → 原子 mv」</strong>，不要原地 <code>sed -i</code>。改坏一个字符，节点下次重启就起不来，而它只在重启时暴露。</p>
+  </div>
+</section>
+
+<!-- 12 -->
+<section id="s12">
+  <h2><span class="num">12</span>限制与待定</h2>
+
+  <h3>方案本身的限制</h3>
+  <ul class="plain">
+    <li><strong>一个 VPC 只能在一个 region。</strong>控制面收进单 VPC 合理；数据面若也收进来，产品就只剩一个地区。当前数据面留在 VPC 外，这个问题暂时不存在，但是长期的产品边界问题。</li>
+    <li><strong>EIP 会被写进订阅，实例重建不能换 IP。</strong>解绑仍按小时计费，这是净支出，不是优化对象。</li>
+    <li><strong>AWS 对代理类业务的滥用投诉处理很直接</strong>（停实例乃至封号）。建议数据面用独立账号隔离，别和控制面绑在同一账号。</li>
+    <li><strong>ACM 证书不能装到 EC2。</strong>不用 ALB 就没有托管证书，只能 Let's Encrypt + certbot，80 端口必须对 ACME 验证开放。</li>
+    <li><strong>reload 只验证了 rules / proxies 变更</strong>，listener 增删（改池范围）未测，真改时务必人工盯。</li>
+  </ul>
+
+  <h3>待你拍板</h3>
+  <div class="tw"><table>
+    <thead><tr><th>#</th><th>事项</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>对外域名是否托管在 Route53</td><td>决定证书与 DNS 是自动化还是半手工；不在 Route53 也能做，只是 A 记录手工指</td></tr>
+      <tr><td>2</td><td>数据面 4 台是否继续允许公网 22</td><td>若要收紧，得同时定 mesh 方案，否则 edge 的 EIP 白名单方案会被推翻</td></tr>
+      <tr><td>3</td><td>edge 是否做成 AMI</td><td>默认答案应该是「是」，否则重建要靠记忆，15 分钟做不到</td></tr>
+      <tr><td>4</td><td>presigned URL 的 7 天上限怎么处理</td><td>现有 log / feedback 的 TTL 正好 7d，已卡天花板。要么接受不可延长，要么改 CloudFront 签名 URL</td></tr>
+      <tr><td>5</td><td>是否现在就做 <code>service_type=control</code></td><td>决定控制面服务是继续走 <code>deploy-one.sh</code>，还是真能进后台发布</td></tr>
+    </tbody>
+  </table></div>
+
+  <p style="margin-top:22px;color:var(--text-2);font-size:13.5px">
+    本文档只描述架构与迁移路径，未改动任何线上配置。同目录下已有 <code>versions.tf</code> / <code>variables.tf</code> / <code>network.tf</code> 三个骨架文件，<code>compute.tf</code> 与两段 user-data 尚未编写。
+  </p>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    Starland 控制面部署架构 · 2026-12-12 · 事实源：<code>release-center.md</code> §13 / §14、<code>gateway-protocol.md</code>、<code>admin.md</code>
+  </div>
+</footer>
+
+</body>
+</html>

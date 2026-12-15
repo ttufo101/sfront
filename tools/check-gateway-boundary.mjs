@@ -138,7 +138,7 @@ for (const dev of [true, false]) {
   await assert.rejects(() => deployer.callDeployer('ListNodeAssets', {}), (e) => e.kind === 'auth')
   response = { ok: false, status: 403, body: { code: 403, msg: 'admin privilege required' } }
   await assert.rejects(() => transport.adminCall('ListUsers', {}), /admin privilege required/)
-  console.log(`${dev ? '开发代理' : '生产同源/绝对 origin'}：72 个方法、明文 JSON、Token、无会话、401/403 回归通过`)
+  console.log(`${dev ? '开发代理' : '生产同源/绝对 origin'}：75 个方法、明文 JSON、Token、无会话、401/403 回归通过`)
 }
 // ---- 入口边界静态扫描 ----
 // 后台只允许走 /startlandapi（明文 JSON）。下面三类串一旦出现在非注释代码里，

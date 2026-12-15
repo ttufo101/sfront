@@ -9,3 +9,9 @@ dist-ssr
 *.log
 .playwright-cli/
 output/playwright/
+# 本地前端构建产物打包（可由 npm run build 重新生成）
+dist.tar.gz
+# 本地运维归档：证书私钥 / 整库备份 / 迁移基线，禁止入库
+deploy/aws/certs/
+deploy/aws/migrate/*.sql
+deploy/aws/migrate/baseline/

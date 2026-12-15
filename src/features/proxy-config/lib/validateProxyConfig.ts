@@ -42,7 +42,7 @@ export function validateProxyConfig(text: string): ValidationResult {
   if (!Array.isArray(root.proxies)) {
     errors.push('基础模板必须包含 proxies 序列（留空写 proxies: []，由系统每次渲染注入）')
   } else if (root.proxies.length > 0) {
-    warnings.push('proxies 应留空：出口由落地出口声明生成，模板里手写的节点会被覆盖。')
+    warnings.push('proxies 应留空：出口由出口节点声明生成，模板里手写的节点会被覆盖。')
   }
 
   const groups = root['proxy-groups']

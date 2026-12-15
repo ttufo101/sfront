@@ -1,4 +1,4 @@
-// 落地出口声明式模型 API（Admin 模块）。
+// 出口节点声明式模型 API（Admin 模块）。
 // 端口是唯一主键；预览零写操作，人工确认后才落库 + 发纯配置批次。
 
 import { adminCall } from '@/lib/xrpc/transport'

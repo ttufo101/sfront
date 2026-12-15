@@ -6,7 +6,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Check, Copy, Loader2, ShieldCheck } from 'lucide-react'
 import { XrpcError } from '@/lib/xrpc/types'
-import type { GetBootstrapCommandResponse, NodeAsset } from '@/lib/xrpc/deployer-contract'
+import type { GetBootstrapCommandResponse, NodeAsset, ConfirmBootstrapResponse } from '@/lib/xrpc/deployer-contract'
+import { DiagnosticToolsPanel } from './DiagnosticToolsPanel'
 import { confirmBootstrap, getBootstrapCommand } from '../api/assets'
 import { copyText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
@@ -39,7 +40,7 @@ export function BootstrapDialog({
   const [confirmedFp, setConfirmedFp] = useState('')
   const [checked, setChecked] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [result, setResult] = useState<{ connected: boolean; message: string } | null>(null)
+  const [result, setResult] = useState<ConfirmBootstrapResponse | null>(null)
 
   useEffect(() => {
     if (!node) return
@@ -99,7 +100,7 @@ export function BootstrapDialog({
         receipt: receipt.trim(),
         confirmed_fingerprint: confirmedFp.trim(),
       })
-      setResult({ connected: res.connected, message: res.message })
+      setResult(res)
       if (res.connected) toast.success('纳管完成：纯公钥连接验证通过')
       else toast.error(`指纹已固定，但连接验证失败：${res.message}`)
       onConfirmed()
@@ -223,6 +224,7 @@ export function BootstrapDialog({
               )}
             </>
           )}
+          {result?.connected && node && <DiagnosticToolsPanel nodeId={node.node_id} tools={result.diagnostic_tools} />}
         </div>
 
         <DialogFooter>

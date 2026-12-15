@@ -173,7 +173,7 @@ export interface UpdateRecommendedAndroidPackagesConfigResponse {
   success: boolean
 }
 
-// ---- 数据面中转节点管理（Admin.ListDataPlaneNodes / CreateDataPlaneNode / UpdateDataPlaneNode / RotateDataPlaneNodePassword）----
+// ---- 数据面入口节点管理（Admin.ListDataPlaneNodes / CreateDataPlaneNode / UpdateDataPlaneNode / RotateDataPlaneNodePassword）----
 // 对齐 admin.proto（t_dataplane_node）：明文密码（node_password）只在创建/轮换响应返回一次，DB 仅存 bcrypt 哈希。
 // 时间字段标了 [jstype=JS_NUMBER]，按惯例用 string|number 兼容网关下行。
 // 状态以服务端为准：runtime_status（unknown/online/offline）与 scheduling_status（active 已上架接入 / isolated 已下架接入 / disabled 未部署）
@@ -190,6 +190,10 @@ export interface DataPlaneNode {
   started_at: string | number // int64 秒级；Mihomo 启动时间，0/空=-
   heartbeat_at: string | number // int64 秒级；最近心跳，0/空=从未上报
   offline_at: string | number // int64 秒级；离线时间
+  location_name?: string // 机房城市/物理位置名
+  latitude?: number // WGS-84；has_coordinates=true时省略的零值按0处理
+  longitude?: number
+  has_coordinates?: boolean
   offline_reason: string // 离线原因
 }
 export interface ListDataPlaneNodesRequest {}
@@ -210,6 +214,10 @@ export interface UpdateDataPlaneNodeRequest {
   enabled: boolean // 全量更新（非 patch），未改的字段须传当前值
   advertise_host: string // 公网 IP/域名（仅 IP/域名，不含协议/端口/空格/?/#）；切到 active 时必填
   scheduling_status: string // active 已上架接入 / isolated 已下架接入 / disabled 未部署
+  location_name: string
+  latitude: number
+  longitude: number
+  has_coordinates: boolean // active必须true；false表示清除坐标
 }
 export interface UpdateDataPlaneNodeResponse {
   success: boolean
@@ -223,25 +231,25 @@ export interface RotateDataPlaneNodePasswordResponse {
   node_password: string // 明文新密码，仅本次响应返回一次
 }
 
-// ---- 用户固定中转节点分配（Admin.GetUserRelayAssignment / SetUserRelayAssignment）----
+// ---- 用户固定入口节点分配（Admin.GetUserEntryAssignment / SetUserEntryAssignment）----
 // 对齐 admin.proto §14（t_user_relay_assignment）。node_id 空字符串表示清除固定分配；allow_fallback 控制
-// 指定节点不可用时是否回退到 HRW 自动分配（见 plan.md §14.4）。
-export interface GetUserRelayAssignmentRequest {
+// 指定节点不可用时是否回退到地理自动分配（定位失败时HRW）（见 plan.md §14.4）。
+export interface GetUserEntryAssignmentRequest {
   uid: string
 }
-export interface GetUserRelayAssignmentResponse {
+export interface GetUserEntryAssignmentResponse {
   assigned: boolean
   uid: string
   node_id: string
   allow_fallback: boolean
   updated_at: string | number // int64 秒级（JS_NUMBER）
 }
-export interface SetUserRelayAssignmentRequest {
+export interface SetUserEntryAssignmentRequest {
   uid: string
   node_id: string // 空字符串表示清除固定分配
   allow_fallback: boolean
 }
-export interface SetUserRelayAssignmentResponse {
+export interface SetUserEntryAssignmentResponse {
   success: boolean
 }
 
@@ -628,9 +636,9 @@ export interface ReviewOrderPaymentResponse {
   status: string // 裁决后的订单业务状态（paid 或 closed）
 }
 
-// ---- 落地出口声明式模型（端口为唯一主键）----
+// ---- 出口节点声明式模型（端口为唯一主键）----
 // 一条声明经一次渲染生成中转 mihomo / 落地 hysteria / 客户端订阅三份配置。
-// 上下架只影响客户端可见性；增删出口或落地节点走「预览 → 人工确认 → 发纯配置批次」。
+// 上下架只影响客户端可见性；增删出口或出口节点走「预览 → 人工确认 → 发纯配置批次」。
 export interface ListProxyOutletsRequest {}
 export interface ProxyLandingNode {
   node_id: string
@@ -725,7 +733,7 @@ export interface PublishProxyChangeResponse {
 // ---- 服务器删除（admin 单事务：台账软删留档 + 活跃依赖硬删）----
 // 闸门：落地机名下 t_proxy_outlet 声明行数=0；中转 scheduling_status=isolated 且无任何固定分配用户。
 // 台账行不物理删除，只写 deleted_at，供「历史服务器」页展示；历史任务/部署记录/审计日志保留。
-// 中转接入与固定分配行在事务内硬删；落地出口声明由发布流程提前删净，删除事务不再触碰出口表。
+// 入口节点与固定分配行在事务内硬删；出口节点声明由发布流程提前删净，删除事务不再触碰出口表。
 export interface DeleteNodeAssetRequest {
   node_id: string
 }
@@ -737,8 +745,89 @@ export interface DeleteNodeAssetResponse {
   blocked_uids?: string[] // 非空：被任何固定分配用户阻断，本次未删除，需先迁移
 }
 
+// ---- 入口网络诊断（仅公网链路，端口使用探测工具默认行为）----
+export interface DiagnosticLocation {
+  country: string
+  city?: string
+  asn?: number
+  network?: string
+  probe_count?: number
+}
+export interface NetworkDiagnosticOptions {
+  locations: DiagnosticLocation[]
+  quota_available?: boolean
+  quota_limit?: number
+  quota_remaining?: number
+  quota_reset_seconds?: number
+  max_locations?: number
+  authenticated?: boolean
+}
+export type DiagnosticTestType = 'ping' | 'mtr' | 'traceroute'
+export type DiagnosticProtocol = 'ICMP' | 'TCP' | 'UDP'
+export interface StartNodeNetworkDiagnosticRequest {
+  node_id: string
+  test_type: DiagnosticTestType
+  protocol: DiagnosticProtocol
+  locations: DiagnosticLocation[]
+  client_request_id: string
+  direction?: 'global_entry' | 'entry_landing'
+  outlet_port?: number // 登记出口的主键，不是探测端口
+}
+export interface DiagnosticStats {
+  min_ms?: number
+  avg_ms?: number
+  max_ms?: number
+  loss_pct?: number
+  sent?: number
+  received?: number
+  dropped?: number
+}
+export interface DiagnosticHop {
+  hop: number
+  ip?: string
+  hostname?: string
+  asns?: number[]
+  networks?: { asn: number; name?: string }[] // 公网IP的ASN归属组织，与实际线路服务商不一定相同
+  stats?: DiagnosticStats
+  rtts_ms?: string[]
+}
+export interface DiagnosticProbeResult {
+  country: string
+  city?: string
+  network?: string
+  asn?: number
+  status: string
+  error?: string
+  stats?: DiagnosticStats
+  hops?: DiagnosticHop[]
+  raw_output?: string
+}
+export interface NodeNetworkDiagnostic {
+  direction?: 'global_entry' | 'entry_landing'
+  source_name?: string
+  target_name?: string
+  outlet_port?: number
+  landing_node_id?: string
+  task_id: string
+  node_id: string
+  target: string
+  test_type: DiagnosticTestType
+  protocol: DiagnosticProtocol
+  status: 'running' | 'finished' | 'partial' | 'failed' | 'timed_out'
+  requested_probes: number
+  allocated_probes?: number
+  completed_probes?: number
+  results?: DiagnosticProbeResult[]
+  error?: string
+  created_at: string
+  locations: DiagnosticLocation[]
+}
+
 // ---- 集中映射 ----
 export interface AdminContract {
+  GetNetworkDiagnosticOptions: { req: Record<string, never>; res: NetworkDiagnosticOptions }
+  StartNodeNetworkDiagnostic: { req: StartNodeNetworkDiagnosticRequest; res: NodeNetworkDiagnostic }
+  GetNodeNetworkDiagnostic: { req: { task_id: string }; res: NodeNetworkDiagnostic }
   SavePendingAppVersion: { req: PublishAppVersionRequest; res: PublishAppVersionResponse }
   GetAppVersion: { req: GetAppVersionRequest; res: PublishAppVersionResponse }
   ListUsers: { req: ListUsersRequest; res: ListUsersResponse }
@@ -757,8 +846,8 @@ export interface AdminContract {
   CreateDataPlaneNode: { req: CreateDataPlaneNodeRequest; res: CreateDataPlaneNodeResponse }
   UpdateDataPlaneNode: { req: UpdateDataPlaneNodeRequest; res: UpdateDataPlaneNodeResponse }
   RotateDataPlaneNodePassword: { req: RotateDataPlaneNodePasswordRequest; res: RotateDataPlaneNodePasswordResponse }
-  GetUserRelayAssignment: { req: GetUserRelayAssignmentRequest; res: GetUserRelayAssignmentResponse }
-  SetUserRelayAssignment: { req: SetUserRelayAssignmentRequest; res: SetUserRelayAssignmentResponse }
+  GetUserEntryAssignment: { req: GetUserEntryAssignmentRequest; res: GetUserEntryAssignmentResponse }
+  SetUserEntryAssignment: { req: SetUserEntryAssignmentRequest; res: SetUserEntryAssignmentResponse }
   ListProxyOutlets: { req: ListProxyOutletsRequest; res: ListProxyOutletsResponse }
   SetOutletListing: { req: SetOutletListingRequest; res: SetOutletListingResponse }
   GetProxyRuntimeConfig: { req: GetProxyRuntimeConfigRequest; res: GetProxyRuntimeConfigResponse }

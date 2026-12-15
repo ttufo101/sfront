@@ -1,4 +1,4 @@
-// 用户中转节点分配页（/users/relay/:uid）。
+// 用户入口节点分配页（/users/entry/:uid）。
 // 对齐 admin.md §12.6 与 plan.md §14.3/§14.4：读取用户当前固定分配，支持
 // 「自动分配」与「固定到指定节点 + 是否允许回退」两种互斥模式。
 // 节点下拉列出全部节点（不可用仍展示并提示风险，不能只列在线，否则已固定但离线的节点会消失）；
@@ -12,9 +12,9 @@ import { DataPlaneNode } from '@/lib/xrpc/admin-contract'
 import { toNumberSafe } from '@/lib/format'
 import { CopyableText } from '@/components/common/CopyableText'
 import {
-  getUserRelayAssignment,
-  setUserRelayAssignment,
-} from '../api/relay-assignment'
+  getUserEntryAssignment,
+  setUserEntryAssignment,
+} from '../api/entry-assignment'
 import { listDataPlaneNodes as listAllNodes } from '../api/nodes'
 import { PageHeader, StateBlock } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -63,9 +63,9 @@ function nodeUsable(n: DataPlaneNode): boolean {
   return n.enabled && n.runtime_status === 'online' && n.scheduling_status === 'active' && host !== '' && fresh
 }
 
-// 可嵌入的「用户中转节点分配」面板：接受 uid 与可选的 onBack，便于在用户详情中直接内嵌。
-// 路由页 UserRelayAssignmentPage 仅做参数读取与返回按钮的薄包装。
-export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?: () => void }) {
+// 可嵌入的「用户入口节点分配」面板：接受 uid 与可选的 onBack，便于在用户详情中直接内嵌。
+// 路由页 UserEntryAssignmentPage 仅做参数读取与返回按钮的薄包装。
+export function UserEntryAssignmentPanel({ uid, onBack }: { uid: string; onBack?: () => void }) {
   const [nodes, setNodes] = useState<DataPlaneNode[]>([])
   const [assigned, setAssigned] = useState<{ node_id: string; allow_fallback: boolean } | null>(null)
   const [loading, setLoading] = useState(true)
@@ -84,7 +84,7 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
     try {
       const [nodeRes, assignRes] = await Promise.all([
         listAllNodes({}),
-        getUserRelayAssignment({ uid }),
+        getUserEntryAssignment({ uid }),
       ])
       setNodes(nodeRes.nodes ?? [])
       if (assignRes.assigned && assignRes.node_id) {
@@ -132,7 +132,7 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
   const doSave = async () => {
     setSaving(true)
     try {
-      const res = await setUserRelayAssignment({
+      const res = await setUserEntryAssignment({
         uid,
         node_id: mode === 'auto' ? '' : selectedNodeId,
         allow_fallback: mode === 'fixed' ? allowFallback : false,
@@ -155,8 +155,8 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
   return (
     <div>
       <PageHeader
-        title="中转节点分配"
-        description={`为用户 ${uid} 配置固定中转节点。自动分配按 HRW 在健康节点中选择；固定节点优先使用，不可用时按「允许回退」决定行为。`}
+        title="入口节点分配"
+        description={`为用户 ${uid} 配置固定入口节点。自动分配优先选择距离客户端最近的健康入口，无法定位或同址时稳定分配；固定节点优先使用，不可用时按「允许回退」决定行为。`}
         actions={
           onBack ? (
             <Button variant="outline" onClick={onBack}>
@@ -199,7 +199,7 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              自动分配：清除固定关系，由系统按 HRW 在健康节点中分配。固定节点：用户优先使用该节点。
+              自动分配：清除固定关系，由服务端按客户端位置就近分配健康入口，无法定位或同址时稳定分配。固定节点：用户优先使用该节点。
             </p>
           </div>
 
@@ -245,7 +245,7 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
                 <div className="space-y-0.5">
                   <Label>节点不可用时允许自动回退</Label>
                   <p className="text-xs text-muted-foreground">
-                    开启：固定节点不可用时由 HRW 在其他健康节点中选择。关闭：严格固定，不可用时用户暂无可用节点。
+                    开启：固定节点不可用时回到地理自动分配，无法定位时稳定分配。关闭：严格固定，不可用时用户暂无可用节点。
                   </p>
                 </div>
                 <Switch checked={allowFallback} onCheckedChange={setAllowFallback} />
@@ -295,9 +295,9 @@ export function UserRelayAssignmentPanel({ uid, onBack }: { uid: string; onBack?
   )
 }
 
-// 路由薄包装：从 URL 读取 uid，渲染可嵌入面板并附带返回按钮（保留旧深链 /users/relay/:uid 可用）。
-export function UserRelayAssignmentPage() {
+// 路由薄包装：从 URL 读取 uid，渲染可嵌入面板并附带返回按钮。
+export function UserEntryAssignmentPage() {
   const { uid = '' } = useParams()
   const navigate = useNavigate()
-  return <UserRelayAssignmentPanel uid={uid} onBack={() => navigate('/users')} />
+  return <UserEntryAssignmentPanel uid={uid} onBack={() => navigate('/users')} />
 }

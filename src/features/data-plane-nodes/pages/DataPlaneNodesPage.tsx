@@ -1,4 +1,4 @@
-// 中转接入 tab（统一「节点管理」/nodes?tab=relay 下）。
+// 入口节点 tab（统一「节点管理」/nodes?tab=relay 下）。
 // 运行状态与调度状态双列独立展示（不前端自推）；15 秒静默轮询，失败保留旧数据+顶部非阻塞错误。
 // 「下架接入」= scheduling_status=isolated：不再被选为接入 IP；故障节点仍展示，只是不参与选路。
 // 下架前若存在任何固定分配用户（含允许回退的松散固定），后端返回 blocked_uids，前端提示先迁移，不做自动解绑。
@@ -8,7 +8,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { XrpcError } from '@/lib/xrpc/types'
-import { DataPlaneNode, UpdateDataPlaneNodeRequest } from '@/lib/xrpc/admin-contract'
+import { DataPlaneNode } from '@/lib/xrpc/admin-contract'
+import { buildEntryNodeUpdate, parseEntryCoordinates } from '../lib/location'
 import { formatTimestamp, toNumberSafe } from '@/lib/format'
 import { copyText } from '@/lib/clipboard'
 import {
@@ -44,6 +45,9 @@ interface EditState {
   enabled: boolean
   advertise_host: string
   scheduling_status: string
+  location_name: string
+  latitude: string
+  longitude: string
 }
 
 interface PasswordState {
@@ -120,22 +124,13 @@ export function DataPlaneNodesPage() {
   const [newId, setNewId] = useState('')
   const [newName, setNewName] = useState('')
   const [edit, setEdit] = useState<EditState | null>(null)
+  const [editLocationError, setEditLocationError] = useState<string | null>(null)
   const [editHostError, setEditHostError] = useState<string | null>(null)
   const [pwd, setPwd] = useState<PasswordState>({ open: false, password: '', nodeLabel: '' })
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   const [blockedUids, setBlockedUids] = useState<string[] | null>(null)
 
-  const buildUpdate = useCallback(
-    (n: DataPlaneNode, patch: Partial<Pick<DataPlaneNode, 'display_name' | 'enabled' | 'advertise_host' | 'scheduling_status'>>): UpdateDataPlaneNodeRequest => ({
-      node_id: n.node_id,
-      display_name: n.display_name,
-      enabled: n.enabled,
-      advertise_host: n.advertise_host ?? '',
-      scheduling_status: n.scheduling_status ?? 'disabled',
-      ...patch,
-    }),
-    [],
-  )
+  const buildUpdate = buildEntryNodeUpdate
 
   const fetchNodes = useCallback(async (opts?: { silent?: boolean; manual?: boolean }) => {
     const silent = !!opts?.silent
@@ -186,14 +181,20 @@ export function DataPlaneNodesPage() {
   }
 
   // ---- 编辑（名称 + 启停 + 公网地址 + 调度状态）----
-  const openEdit = (n: DataPlaneNode) =>
+  const openEdit = (n: DataPlaneNode) => {
+    setEditHostError(null)
+    setEditLocationError(null)
     setEdit({
       node: n,
       display_name: n.display_name,
       enabled: n.enabled,
       advertise_host: n.advertise_host ?? '',
       scheduling_status: n.scheduling_status ?? 'disabled',
+      location_name: n.location_name ?? '',
+      latitude: n.has_coordinates ? String(n.latitude ?? 0) : '',
+      longitude: n.has_coordinates ? String(n.longitude ?? 0) : '',
     })
+  }
 
   const submitEdit = async () => {
     if (!edit?.node) return
@@ -207,6 +208,10 @@ export function DataPlaneNodesPage() {
       setEditHostError('切到「参与调度」时公网地址必填，且只能为 IP/域名（不含协议/端口/空格/?/#）')
       return
     }
+    const coordinates = parseEntryCoordinates(edit.latitude, edit.longitude, edit.scheduling_status)
+    if (!coordinates.ok) { setEditLocationError(coordinates.error); return }
+    const { ok: _ok, ...coordinateFields } = coordinates
+    setEditLocationError(null)
     setEditHostError(null)
     setBusy(true)
     try {
@@ -216,6 +221,8 @@ export function DataPlaneNodesPage() {
           enabled: edit.enabled,
           advertise_host: host,
           scheduling_status: edit.scheduling_status,
+          location_name: edit.location_name.trim(),
+          ...coordinateFields,
         }),
       )
       if (res.blocked_uids?.length) {
@@ -236,6 +243,7 @@ export function DataPlaneNodesPage() {
   // ---- 下架接入 / 上架接入（scheduling_status=isolated / active）----
   const isolateOrRestore = (n: DataPlaneNode) => {
     const restoring = n.scheduling_status === 'isolated'
+    if (restoring && !n.has_coordinates) { toast.error('请先编辑入口节点并填写有效坐标，再上架接入。'); openEdit(n); return }
     setConfirm({
       open: true,
       title: restoring ? '上架接入' : '下架接入',
@@ -329,8 +337,8 @@ export function DataPlaneNodesPage() {
   return (
     <div>
       <PageHeader
-        title="数据面节点管理"
-        description="管理中转节点（Mihomo 经 Gateway 调用的鉴权与计量节点）。节点密码以 bcrypt 哈希存储，明文仅在创建或轮换时返回一次。"
+        title="入口节点"
+        description="管理入口节点（Mihomo 经 Gateway 调用的鉴权与计量节点）。节点密码以 bcrypt 哈希存储，明文仅在创建或轮换时返回一次。"
         actions={
           <>
             <Button variant="outline" onClick={() => fetchNodes({ manual: true })} disabled={manualLoading}>
@@ -365,15 +373,16 @@ export function DataPlaneNodesPage() {
           ))}
         </div>
       ) : nodes.length === 0 ? (
-        <StateBlock title="暂无节点" description="点击下方「新增节点」创建一个数据面中转节点。" />
+        <StateBlock title="暂无节点" description="点击下方「新增节点」创建一个数据面入口节点。" />
       ) : (
-        <div className="rounded-xl border">
-          <Table>
+        <div className="overflow-x-auto rounded-xl border">
+          <Table className="min-w-[1440px]">
             <TableHeader>
               <TableRow>
                 <TableHead>节点 ID</TableHead>
                 <TableHead>名称</TableHead>
                 <TableHead>公网地址</TableHead>
+                <TableHead>机房城市 / 坐标</TableHead>
                 <TableHead>运行状态</TableHead>
                 <TableHead>调度状态</TableHead>
                 <TableHead>最近心跳</TableHead>
@@ -393,14 +402,14 @@ export function DataPlaneNodesPage() {
                     <TableCell>
                       <button
                         type="button"
-                        className="font-mono text-xs text-muted-foreground hover:text-foreground"
+                        className="whitespace-nowrap font-mono text-xs text-muted-foreground hover:text-foreground"
                         title="点击复制节点 ID"
                         onClick={() => copyText(n.node_id, '节点 ID 已复制')}
                       >
                         {n.node_id}
                       </button>
                     </TableCell>
-                    <TableCell className="font-medium">{n.display_name}</TableCell>
+                    <TableCell className="whitespace-nowrap font-medium">{n.display_name}</TableCell>
                     <TableCell className="text-muted-foreground">
                       {(n.advertise_host ?? '').trim() ? (
                         <CopyableText value={n.advertise_host} label="接入地址" className="text-xs" />
@@ -408,6 +417,7 @@ export function DataPlaneNodesPage() {
                         <span className="text-warning">未配置</span>
                       )}
                     </TableCell>
+                    <TableCell className="text-xs"><div>{n.location_name || '未填写城市'}</div><div className="mt-1 whitespace-nowrap text-muted-foreground">{n.has_coordinates ? `${(n.latitude ?? 0).toFixed(6)}, ${(n.longitude ?? 0).toFixed(6)}` : '未配置坐标'}</div></TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-1">
                         <Badge variant={r.variant}>{r.label}</Badge>
@@ -440,6 +450,9 @@ export function DataPlaneNodesPage() {
                     </TableCell>
                     <TableCell className="text-muted-foreground">{formatTimestamp(n.created_at)}</TableCell>
                     <TableCell className="text-right whitespace-nowrap">
+                      <Button variant="link" size="sm" asChild>
+                        <Link to={`/nodes?tab=diagnostics&node_id=${encodeURIComponent(n.node_id)}`}>诊断</Link>
+                      </Button>
                       <Button variant="link" size="sm" onClick={() => openEdit(n)} disabled={busy}>
                         编辑
                       </Button>
@@ -507,7 +520,7 @@ export function DataPlaneNodesPage() {
 
       {/* 编辑节点 */}
       <Dialog open={!!edit} onOpenChange={(v) => !v && setEdit(null)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-h-[88vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑节点</DialogTitle>
           </DialogHeader>
@@ -535,8 +548,15 @@ export function DataPlaneNodesPage() {
                   placeholder="公网 IP 或域名，不含协议/端口/空格/?/#"
                 />
                 {editHostError && <p className="text-xs text-destructive">{editHostError}</p>}
-                <p className="text-xs text-muted-foreground">切到「已上架接入」时必填；该地址将作为 GetLinks 返回给用户的中转地址。</p>
+                <p className="text-xs text-muted-foreground">切到「已上架接入」时必填；该地址将作为 GetLinks 返回给用户的入口地址。</p>
               </div>
+              <div className="space-y-2"><Label htmlFor="entry-location">机房城市</Label><Input id="entry-location" value={edit.location_name} onChange={e => setEdit({ ...edit, location_name: e.target.value })} placeholder="例如：广州、河源" /></div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2"><Label htmlFor="entry-latitude">纬度</Label><Input id="entry-latitude" type="number" min={-90} max={90} step="any" value={edit.latitude} onChange={e => { setEdit({ ...edit, latitude: e.target.value }); setEditLocationError(null) }} placeholder="-90 到 90" /></div>
+                <div className="space-y-2"><Label htmlFor="entry-longitude">经度</Label><Input id="entry-longitude" type="number" min={-180} max={180} step="any" value={edit.longitude} onChange={e => { setEdit({ ...edit, longitude: e.target.value }); setEditLocationError(null) }} placeholder="-180 到 180" /></div>
+              </div>
+              <p className="text-xs text-muted-foreground">填写入口机房的 WGS-84 坐标，用于地理就近调度；已上架入口必须填写，其他状态可同时留空清除。</p>
+              {editLocationError && <p className="text-xs text-destructive" role="alert">{editLocationError}</p>}
               <div className="space-y-2">
                 <Label>调度状态</Label>
                 <div className="flex flex-wrap gap-2">
@@ -607,11 +627,11 @@ export function DataPlaneNodesPage() {
           </DialogHeader>
           <div className="space-y-2 py-2 text-sm">
             <p className="text-muted-foreground">
-              这些用户被固定分配在该中转节点（包含允许回退的松散固定），下架不会自动解绑。请逐个修改其固定分配，完成后再执行下架。
+              这些用户被固定分配在该入口节点（包含允许回退的松散固定），下架不会自动解绑。请逐个修改其固定分配，完成后再执行下架。
             </p>
             <div className="max-h-48 space-y-1 overflow-y-auto rounded border p-2">
               {blockedUids?.map((uid) => (
-                <Link key={uid} to={`/users/relay/${uid}`} className="block font-mono text-xs text-primary underline">
+                <Link key={uid} to={`/users/entry/${uid}`} className="block font-mono text-xs text-primary underline">
                   {uid}
                 </Link>
               ))}

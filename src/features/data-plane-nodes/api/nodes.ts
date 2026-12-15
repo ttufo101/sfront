@@ -1,4 +1,4 @@
-// 数据面中转节点管理 API（Admin 模块）：节点列表、创建、更新、轮换密码。
+// 数据面入口节点管理 API（Admin 模块）：节点列表、创建、更新、轮换密码。
 // 明文密码（node_password）仅在创建/轮换响应中返回一次，调用方须立即展示并提示保存。
 
 import { adminCall } from '@/lib/xrpc/transport'

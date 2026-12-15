@@ -7,9 +7,11 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), ['VITE_'])
   const apiBase = (env.VITE_API_BASE ?? process.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 
-  // 开发环境：浏览器同源打 /startlandapi，由 Vite 转发到真实后端，规避 CORS
+  // 开发环境：浏览器同源打 /adapi，由 Vite 转发到真实后端，规避 CORS
+  // /startlandapi 保留转发，兼容旧构建产物与本机联调
   const proxy: Record<string, { target: string; changeOrigin: boolean }> = {}
   if (apiBase) {
+    proxy['/adapi'] = { target: apiBase, changeOrigin: true }
     proxy['/startlandapi'] = { target: apiBase, changeOrigin: true }
   }
   // 文件服务（APK 上传/下载）独立 REST 服务，开发环境同样由 Vite 反代到 VITE_FILE_API_BASE 规避 CORS

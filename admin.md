@@ -317,8 +317,8 @@ audit.go
 
 ```text
 节点管理 /nodes
-  ├─ 中转接入：节点列表 / 新增 / 编辑 / 轮换密码 / 下架接入
-  ├─ 落地出口：出口归属绑定 / 按机器上下架
+  ├─ 入口节点：节点列表 / 新增 / 编辑 / 轮换密码 / 下架接入
+  ├─ 出口节点：出口归属绑定 / 按机器上下架
   ├─ 服务器台账：公钥纳管 / 批量运维 / 删除已下架服务器（二次确认）
   ├─ 历史服务器：已删除服务器只读留档（不可恢复）
   └─ 用户详情：中转节点分配（自动 / 固定 / 允许回退）
@@ -339,7 +339,7 @@ GetLinks 出口裁剪：以 t_proxy_outlet 的 listing_status=listed 为白名�
   └─ 剩余 0 个返回 503 no available proxy outlet
 ```
 
-节点列表使用 `Admin.ListDataPlaneNodes`；创建、编辑和轮换分别调用 `CreateDataPlaneNode`、`UpdateDataPlaneNode`、`RotateDataPlaneNodePassword`。用户详情通过 `GetUserRelayAssignment` 读取，通过 `SetUserRelayAssignment` 保存或清除固定关系。
+节点列表使用 `Admin.ListDataPlaneNodes`；创建、编辑和轮换分别调用 `CreateDataPlaneNode`、`UpdateDataPlaneNode`、`RotateDataPlaneNodePassword`。用户详情通过 `GetUserEntryAssignment` 读取，通过 `SetUserEntryAssignment` 保存或清除固定关系。
 
 ### 12.2 节点列表
 
@@ -416,7 +416,7 @@ GetLinks 出口裁剪：以 t_proxy_outlet 的 listing_status=listed 为白名�
 
 ### 12.6 用户固定节点分配
 
-在用户详情页使用当前用户的可信 `uid` 调用 `GetUserRelayAssignment`，不要让管理员重新手工输入 UID。交互采用两种互斥模式：
+在用户详情页使用当前用户的可信 `uid` 调用 `GetUserEntryAssignment`，不要让管理员重新手工输入 UID。交互采用两种互斥模式：
 
 1. “自动分配”：清除固定关系，保存时发送空 `node_id`；
 2. “固定到指定节点”：从节点下拉框选择 `node_id`，并设置“节点不可用时允许自动回退”。
@@ -425,7 +425,7 @@ GetLinks 出口裁剪：以 t_proxy_outlet 的 listing_status=listed 为白名�
 
 `allow_fallback` 语义：
 
-- 开启：固定节点可用时优先使用；不可用时由 HRW 在其他健康节点中自动选择。
+- 开启：固定节点可用时优先使用；不可用时回到地理自动分配，无法定位时再使用 HRW 稳定选择。
 - 关闭：严格固定；指定节点不可用时 `GetLinks` 返回暂无可用节点。
 
 保存或清除后重新调用查询接口确认最终值，并提示“配置通常在 15 秒内同步到 Starcore”。不要承诺立即影响已经下发到客户端的旧代理配置；新规则在客户端下一次调用 `GetLinks` 时生效。
@@ -448,6 +448,20 @@ GetLinks 出口裁剪：以 t_proxy_outlet 的 listing_status=listed 为白名�
 5. 下架接入、停用节点身份和轮换密码均有明确影响提示及二次确认；阻断时给出严格固定用户列表与迁移入口。
 6. 用户可选择自动、严格固定、固定且允许回退三种策略。
 7. 已固定但离线或隔离的节点仍能在用户详情中识别和修改。
-8. 清除固定关系后，下一次 `GetLinks` 恢复 HRW 自动分配。
+8. 清除固定关系后，下一次 `GetLinks` 恢复地理自动分配（无法定位或同址时HRW稳定选择）。
 9. 写入失败不会伪造成功，也不会丢失尚未提交的表单内容。
 10. 前端不会从客户端反馈、页面时间或网络探测自行修改服务端节点状态。
+
+
+## 2026-12-06 页面命名更新
+
+节点管理中的入口页统一命名“入口节点”，出口页统一命名“出口节点”。页面标题、诊断目标选择、跨页链接、操作提示和删除说明采用同一名称。路由tab=relay/outlets、RPC、字段和按出口声明管理的行为保持原有定义；名称调整不改变节点/出口数据关系。历史实施记录中的旧页面名称按本节理解。
+
+2026-12-06 部署补充：入口节点/出口节点新命名及诊断扩展已上线，验收见release-center.md §21。
+
+
+## 2026-12-07 入口地理调度前端契约
+
+权威后端admin.proto已将固定入口RPC更名为GetUserEntryAssignment/SetUserEntryAssignment，旧RPC删除；前端类型、API、组件和深链统一为EntryAssignment及/users/entry/:uid。自动分配按可信客户端位置选择最近健康入口；无法定位或同址时稳定选择。严格固定与不可用时允许回退的含义不变。
+
+入口节点展示机房城市与WGS-84坐标，编辑支持城市、纬度[-90,90]、经度[-180,180]。已上架(active)必须具备一对有效坐标；isolated/disabled可同时留空清除。零坐标合法，以has_coordinates区分未配置。Update为全量更新：改名、启停、上下架都必须保留并回传location_name/latitude/longitude/has_coordinates。仅前端消费已部署契约，不修改后端或节点数据。

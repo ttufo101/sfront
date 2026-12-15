@@ -1,5 +1,15 @@
 # Starland 管理后台 — 服务拓扑与账号参考
 
+> **2026-12-07 入口地理调度前端已部署**：入口节点显示/编辑城市及WGS-84坐标，所有节点更新保留坐标；固定入口RPC同步为GetUserEntryAssignment/SetUserEntryAssignment，采用地理自动分配与原固定/回退语义。正式构建已替换线上临时JS，详细测试、备份和边界见`release-center.md` §23。
+
+> **2026-12-06 逐跳归属已上线**：两种方向MTR/Traceroute新增ASN和网络名称，后端统一补全/缓存，私网或查询失败显示“—”。公网四种组合验证通过，详见`release-center.md` §22。
+
+> **2026-12-06 页面命名与诊断扩展已部署**：节点管理统一使用“入口节点”“出口节点”；页面、引用文案及设计说明同步，路由与接口不变。Admin/Deployer/WI与前端已同步上线，公网三类诊断通过，见`release-center.md` §21。
+
+> **2026-12-05 新增扩展，2026-12-06已部署**：入口到落地ICMP诊断复用纳管SSH固定操作，Mihomo心跳离线不阻断排障；纳管/测试连接提示缺失工具并提供可复制安装命令。全球探针国家/地区补全中文名。真实纳管三类测试已通过，上线范围与证据见`release-center.md` §19。
+
+> **2026-12-05 入口网络诊断已部署**：节点管理新增“网络诊断”，可选择入口、Ping / MTR / Traceroute、协议及探针国家/城市/ASN；入口页面当前统一显示为“入口节点”。默认 ICMP，不填写端口；TCP/UDP 使用测试工具默认行为。通过 Admin 服务调用 Globalping，仅测试探针到入口公网地址，不代表 VPN 服务可用性。当前后台白名单共75对（Admin48、Deployer25、Login2），验收与部署记录见 `release-center.md` §18。
+
 > **2026-12-05 待发布功能已部署**：上传后自动保存待发布，列表可继续发布并支持刷新恢复。原 Android 1.1.34 / 2026122401 已补回为待发布，尚未激活；当前 Android 生效版本仍为1.1.33。实际接口及部署验证见 `release-center.md` §17.1。
 
 > **2026-12-04 架构决策**：原 `gateway` 更名 `wigatewayin`，保留 `:12001/startlandapi` 服务本管理后台与中转节点，Body 继续为明文 JSON，公网 HTTPS 保持。新增 `gatewaycs :12002/csapi` 专供 Silent C 端，使用 X25519/HKDF/AES-GCM Body 加密。本前端不引入加密库，文件上传与 OSS 下载协议保持。后台 70 个方法对、中转 5 个方法、服务端授权核查及部署边界见 [gateway-protocol.md](gateway-protocol.md)。新服务是否已部署以后端验收记录为准；下文旧 `gateway` 名称及启停命令是历史记录，不应直接当作更名后的操作指令。
@@ -222,13 +232,13 @@ SSH 入口：本机 `~/.ssh/config` 的 `develop-hy` / `develop-tg`。
 - 操作：编辑、隔离/恢复、停用/启用、轮换密码（隔离/停用/轮换均带影响说明与二次确认）；创建/轮换密码以一次性弹窗展示明文（关闭后不可再查）。
 - 编辑弹窗含 `display_name`/`enabled`/`advertise_host`/`scheduling_status`；切到 `active` 时 `advertise_host` 必填且须为纯 IP/域名（禁协议/端口/空格/?/#）。
 
-### 9.2 用户固定分配页 `/users/relay/:uid`
-- 经 `GetUserRelayAssignment` 读取、`SetUserRelayAssignment` 保存（`node_id` 空串=清除固定关系）。
-- 两种互斥模式：**自动分配**（HRW 在健康节点中分配）/ **固定到指定节点 + `allow_fallback` 开关**（不可用时是否回退到自动分配）。
+### 9.2 用户固定分配页 `/users/entry/:uid`
+- 经 `GetUserEntryAssignment` 读取、`SetUserEntryAssignment` 保存（`node_id` 空串=清除固定关系）。
+- 两种互斥模式：**自动分配**（按客户端位置选择最近健康入口；无法定位或同址时HRW稳定分配）/ **固定到指定节点 + `allow_fallback` 开关**（不可用时是否回退到自动分配）。
 - 节点下拉**列出全部节点**（离线/隔离仍可选并提示风险，避免已固定但离线的节点从表单消失）；严格固定到不可用节点前强制风险提示。保存后重新查询确认。
 
 ### 9.3 后端字段与协议
 - `t_dataplane_node`（admin.proto `DataPlaneNode`）：`node_id, display_name, enabled, advertise_host, runtime_status, scheduling_status, started_at, heartbeat_at, offline_at, offline_reason`（`last_seen_at` 保留为历史字段）。
 - `t_user_relay_assignment`：`uid, node_id, allow_fallback` + 审计字段。
-- `GetLinks` 分配规则（plan.md §14.4）：固定节点优先；`allow_fallback=false` 且节点不可用→返回暂无可用节点；否则 HRW 在健康节点集合中选择；固定配置约 15 秒同步到 Starcore 内存。
-- RPC：`ListDataPlaneNodes / CreateDataPlaneNode / UpdateDataPlaneNode / RotateDataPlaneNodePassword / GetUserRelayAssignment / SetUserRelayAssignment`，全部经网关 `starland.admin.com`。
+- `GetLinks` 分配规则（plan.md §14.4）：固定节点优先；`allow_fallback=false` 且节点不可用→返回暂无可用节点；否则回到地理自动分配，无法定位或同址时HRW稳定选择；固定配置约 15 秒同步到 Starcore 内存。
+- RPC：`ListDataPlaneNodes / CreateDataPlaneNode / UpdateDataPlaneNode / RotateDataPlaneNodePassword / GetUserEntryAssignment / SetUserEntryAssignment`，全部经网关 `starland.admin.com`。

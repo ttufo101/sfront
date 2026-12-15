@@ -1,0 +1,43 @@
+# Cloudflare Worker: www.starlandfile.space/app/* -> AWS S3 源站
+#
+# 关键点:
+#   compatibility_date 必须 >= 2025-04-02, 否则 request_cf_overrides_cache_rules
+#   不会默认启用, 下面代码里的 cf.cacheEverything / cacheTtlByStatus 会被
+#   "静默忽略", 缓存行为改由 Cache Rules 决定(当前那条规则会把 404 缓存 4 小时)。
+#   这里显式写 compatibility_flags 作为双保险。
+
+name = "cf-s3-proxy"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["request_cf_overrides_cache_rules"]
+
+# Worker 只挂下载路径 /app/*（上传 /api/v1/* 与其它路径仍回源到 edge nginx）。
+# 注意: 路由必须与 fileupload/admin 的 app_public_base_url 同域，且属于 starlandfile.space
+# zone。缓存也落在该 zone 下，purge 要用 starlandfile.space 的 zone_id。
+routes = [
+  { pattern = "www.starlandfile.space/app/*", zone_name = "starlandfile.space" }
+]
+
+[vars]
+S3_ORIGIN = "https://slientapp-256130491031-us-west-1-an.s3.us-west-1.amazonaws.com"
+# 曾经有一个 OSS_FALLBACK, 在 S3 返回 403/404 时回退旧 OSS 桶。已移除, 原因:
+#   阿里云对 APK 禁止通过 OSS 裸端点分发, 回退请求一律被拒:
+#   ApkDownloadForbidden "please use CNAME instead"
+#   而 CNAME 域名就是本 Worker 自己的路由, 改成它等于自调用死循环。
+# 也就是说这个回退对最需要它的安装包从来就没生效过, 只会给每次 403 多加一趟
+# 无效回源的延迟。现在由"切 driver 前把对象放进 S3"来保证, 不再靠回退。
+
+# --- 两级 TTL, 必须分开看, 不要合成一个 ---
+# 边缘(CDN)缓存: 86400 = 1 天。决定每个 PoP 多久回源一次 S3。
+#   代价: 下架后最长 1 天才会自然过期 -> 下架必须配 scripts/purge.sh 主动清。
+#   紧急回落手段: 把这个值改小再 wrangler deploy(十几秒全球生效)。
+EDGE_TTL = "86400"
+
+# 浏览器缓存: 300 = 5 分钟。S3 对象自带 "public, max-age=31536000, immutable",
+#   原样透传的话用户浏览器会把安装包留一年, 那时清边缘缓存也没用
+#   (客户端根本不会再来问 CF)。所以必须由 Worker 覆盖成短值。
+#   该值不影响回源次数, 只影响"下架 + purge 后"旧包彻底消失的最长时间。
+BROWSER_TTL = "300"
+
+# 不需要 workers.dev 公网入口
+workers_dev = false

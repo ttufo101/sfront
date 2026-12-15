@@ -1324,3 +1324,122 @@ TG 的 OpenResty 已运行新反代配置。HY 本机直连新服务、经 TG �
 本机新网关与公网HTTPS：GetAppVersion均200/code0，返回pending、published_at=0、无update_url；ListAppVersions(include_history=false)同时返回1.1.34 pending和1.1.33 active。公网重复SavePendingAppVersion返回同一记录，数据库该file_id仅1行，当前版本保持不变。使用内存中短时运维诊断令牌核查，没有保存/输出密钥或Token，不等同完整密码登录回归。
 
 前端先assets后index原子替换，nginx -t和reload通过；公网首页/JS/CSS均200且与上传产物SHA一致。线上JS index-DPXX-PMp.js（SHA-256 c02293583140c03ff96a4e059607518a44e8aa7819c83be5785d5aea02053e9e），CSS index-CRD9mIGG.css。实际部署Admin SHA-256 402fdd2a3cf87f4cc6f0162723b60b02563dd8df6918a9511624adcc323f5c69，wigatewayin 56eff276c70b4246efcc00f3761208c1a6d119f4605fe14db783deb4e3b4ed74；使用标准部署入口重编带版本号，故与上文候选构建hash不同。
+
+
+## 18. 入口网络诊断（2026-12-05，已部署）
+
+节点管理当前统一使用“入口节点”名称，新增“网络诊断”页签及入口列表行快捷链接。沿用现有 React/TypeScript、Radix、Tailwind、AdminContract/adminCall 和查询 Hook，不增加前端依赖。选择一个已登记入口，选择 Ping / MTR / Traceroute、协议及1–10组国家/城市/ASN；每组分配一个探针。默认 Ping + ICMP，Ping 不支持 UDP。没有端口字段，也不读取入口业务监听配置；TCP/UDP 的端口行为由 Globalping 默认规则处理。
+
+诊断方向固定为全球探针 → 入口公网地址。公网目标只从登记的 advertise_host 解析并固定到本次任务，拒绝内网、回环和保留地址，不提供任意目标输入。结果包含每探针延迟、目标丢包、状态及原始输出，MTR/Traceroute 可展开逐跳信息；保留0延迟、100%丢包、失败和部分返回，不把中间跳不响应等同入口故障。Traceroute 未知丢包显示“—”。此功能不检测 VPN 监听或完整 VPN 路径。
+
+### 18.1 契约与运行边界
+
+新增 Admin RPC：GetNetworkDiagnosticOptions、StartNodeNetworkDiagnostic、GetNodeNetworkDiagnostic，权威契约 `/root/sproj/proto/starland/admin.proto`，实现 `/root/sproj/starland/apps/admin/internal/diagnostics` 与 `internal/service/network_diagnostic.go`。全部先校验启用管理员；Start 目标来自 ListDataPlaneNodes，Get 只允许发起账号读取。本次 WI 受保护 Admin 方法48、后台总计75对；不加入 public_api、node_api 或 gatewaycs。
+
+浏览器不直连 Globalping，不保存其 Token。后端固定访问 https://api.globalping.io/v1，可选 GLOBALPING_API_TOKEN 或 network_diagnostics.token_file；当前采用服务端匿名额度，Globalping /limits 本次实测上限250次/小时，各地点探针分别消耗额度。在线地点库存缓存5分钟，额度读取失败可降级，外部请求有超时；首次获取库存曾遇到一次503，手动重试成功。请求返回“创建结果未知”时不自动重发，避免重复计费。
+
+任务只在 Admin 内存保存：最多128条，保留10分钟，等待上限3分钟，查询按任务合并并限制频率；同账号同 client_request_id 绑定同一任务及参数，重复请求不再次调用上游。任务不会跨 Admin 重启或页面刷新恢复。前端停止等待只停止轮询，不能取消上游测量；保留页面结果并可继续等待。未增加服务、数据库表、节点或代理配置。
+
+### 18.2 验证与实际部署
+
+前端 typecheck、check:gateway、build 均通过；既有大 chunk 警告仍存在。Playwright 模拟接口回归覆盖地点/城市/ASN参数、协议约束、无端口、0延迟/全丢包/失败保留、停止与继续等待、离页停止轮询、入口行快捷链接及旧结果与新表单隔离；截图 output/playwright/network-diagnostics.png 为模拟数据，不作为公网结果证据。
+
+后端 Admin 全量 go test、diagnostics 的 go test -race、Gateway 配置与全量测试通过。真实 Globalping 日本探针 → 自有47.120.10.73：Ping、MTR、Traceroute 均完成，MTR返回22跳、Traceroute返回20跳。部署后经公网 HTTPS /startlandapi，3个新RPC均成功：读取3291组地点库存、创建单探针 Ping、重复相同请求返回相同任务、轮询至 finished（1条结果）。证据保存在控制面 `/tmp/sfront-diagnostics-20261205/public-smoke-result.json`。公网调用使用仅在内存存在的短时运维令牌，不等同完整密码登录或生产浏览器端到端验收；HTTPS探测跳过证书链校验。
+
+通过标准 `/root/sproj/ops/deploy-one.sh` 部署 Admin 和 wigatewayin，运行配置新增3个受保护方法，gatewaycs保持运行。Admin监听127.0.0.1:8050，WI监听12001，CS监听12002。部署前后 t_starcore_app_version 全部记录逐字节一致，未发布或改变任何客户端生效版本。
+
+前端已部署 develop-tg:/opt/starland-admin-web，先复制assets再原子替换index；nginx -t/reload成功，公网首页与JS/CSS均200且SHA-256与部署产物一致。当前资源 index-BlFNBXrZ.js / index-gpUwQYBm.css。控制面备份 `/opt/backups/network-diagnostics-20261205-155812`，前端备份 `/opt/backups/starland-admin-web-diagnostics-20261205-155822.tgz`。运行 Admin SHA-256：154af40340b2146cae926fe4a0fc0afc0329790aca2ff134c0603e753e17a133；WI：5d08c6478afee3bce06c30756a9a6bfa4e295106894e9e702f1f29369870ec8f。
+
+
+## 19. 入口到落地诊断与纳管缺工具提示（2026-12-05实施，2026-12-06已部署，见§21）
+
+### 19.1 最终方案
+
+网络诊断新增“全球探针 → 入口 / 入口 → 落地”切换。后者只选择一个已纳管且未下架的入口、一个登记出口节点及Ping/MTR/Traceroute，固定ICMP，无协议/端口高级设置。复用纳管Deployer的SSH通道、固定操作白名单、异步批次、同节点串行锁、审计和持久化结果；不修改Mihomo或Dataplane，不另建心跳任务通道、服务或数据库表。源码检查发现出口为共享配置，未虚构逐入口绑定关系。入口来源使用relay台账，要求auth_status=ready、listing_status=listed；Mihomo心跳离线不阻断SSH网络排障。SSH连接失败作为任务失败展示。
+
+Admin继续使用既有StartNodeNetworkDiagnostic/GetNodeNetworkDiagnostic，追加direction（空或global_entry保持现有行为、entry_landing为新方向）和outlet_port。outlet_port仅是登记出口主键，不作为探测端口。服务端从出口/未删除落地台账解析公网IP并保存来源、目标名称和地址快照，拒绝自填目标IP、私网/保留地址和任意命令；浏览器不提交目标地址。新方向由Admin调用Deployer固定net.diagnostic操作，批次映射为nb_任务；按发起账号隔离结果，按账号和请求UUID幂等，参数不一致拒绝。WI白名单保持75对（Admin48、Deployer25、Login2），不新增公开、节点或CS方法。
+
+远端固定命令由timeout限制90秒，SSH任务上限95秒。MTR采用工具默认ICMP（现场版本没有--icmp选项），Traceroute显式-I；不检测VPN监听，不读取业务端口，不经过VPN隧道。Ping无响应不丢记录，MTR/Traceroute显示逐跳，缺失延迟不伪造0；停止等待不取消纳管任务。新方向批次结果沿用纳管持久化，原Globalping内存任务10分钟规则不变；页面刷新不自动恢复测试。
+
+### 19.2 纳管工具提示与中文名称
+
+ConfirmBootstrap及TestConnection响应增加diagnostic_tools：checked、missing_tools、available_tools、os_name、install_command、message。服务端通过已有SSH执行固定只读检查，覆盖ping/mtr/traceroute/timeout。缺工具不阻断公钥纳管，不自动安装。识别apt-get、dnf、yum、apk后只为缺失工具生成安装命令，非root加sudo；未知系统提示手动处理，不猜测命令。纳管确认结果与服务器台账“测试”弹窗均显示缺失、复制安装命令和重新检查。剪贴板操作不会下发执行。
+
+国家/地区选项与结果改用Intl.DisplayNames('zh-CN', region)，保留代码并显示中文，HK/TW/MO沿用“中国香港/中国台湾/中国澳门”。实际浏览器验证AD·安道尔、AE·阿拉伯联合酋长国、AL·阿尔巴尼亚、BE·比利时。城市名称继续采用探针原始名称，未虚构中文城市映射。
+
+### 19.3 验证与发布边界
+
+前端typecheck/build/check:gateway通过，生产候选资源index-D5ifJv3j.js/index-gpUwQYBm.css，既有大chunk警告未扩大处理。Playwright模拟API验证：未纳管入口禁用、已纳管入口可执行、无端口/协议选择、目标参数仅出口标识、落地下架仍可测、旧结果与表单隔离、停止/继续等待不新建任务、MTR直接显示逐跳、国家中文列表；纳管成功但缺工具仍显示连接通过，复制文本内容正确且不触发远程请求，重新检查后安装按钮消失。截图output/playwright/entry-landing-diagnostics.png、diagnostic-country-names.png、diagnostic-tools-missing.png、bootstrap-diagnostic-tools.png均为模拟数据。
+
+Proto生成、Admin与Deployer全量go test、Admin诊断解析go vet通过。真实纳管通道从relay-106-52-77-108-01到登记落地38.134.116.185的Ping/MTR/Traceroute全部成功；MTR与Traceroute各17跳，真实输出经Admin解析也通过。现场先发现MTR不支持--icmp及缺Traceroute，修正固定参数并在该Ubuntu入口安装traceroute包后完成复测，未重启VPN服务。另对两台入口执行真实TestConnection工具检查：Ubuntu工具齐全；Alibaba Cloud Linux缺mtr，返回“sudo dnf install -y mtr”。证据在控制面/tmp/entry-outlet-diagnostics-20261205/managed-live-results.json。
+
+上述是真实SSH执行和数据库批次链路测试，不等同新版本已部署或公网页面端到端验收；没有对真实节点重跑ConfirmBootstrap或签发新身份。Mihomo/Dataplane/心跳Proto与本轮修改前备份逐字节一致。以上为部署前准备记录。2026-12-06已按用户授权同步部署Admin、Deployer、wigatewayin（新增字段描述）和前端，实际验证见§21；未重启入口Mihomo或Dataplane。
+
+权威Proto：/root/sproj/proto/starland/admin.proto、deployer.proto；双方提案与冻结记录：/root/sproj/docs/network-diagnostics；当前契约SHA-256为21bcec44b5117be2ec0b52e17b525969ee58a0c0758813809663212828b0fabe。候选后端构建保存在/tmp/entry-outlet-diagnostics-20261205/build。
+
+
+## 20. 节点页面命名统一（2026-12-06，已部署，见§21）
+
+按用户要求，原“入口接入”页面更名“入口节点”，原“落地出口”页面更名“出口节点”。同步节点管理页签、各页面标题、诊断出口选择、配置引用、空状态、跨页链接、删除提示及相关源码注释；设计基线admin.md、readme.md、协议说明和后端产品/架构文档同步。历史记录中的旧名称由本节映射，不改写当时的部署事实。仅文案与文档调整，不改内部relay/outlets路由、字段、RPC或出口声明的数据模型，本节准备阶段未部署，随后已随§21整体上线。
+
+验证：src全量检索无旧页面名称残留；npm run build（含TypeScript检查）、npm run check:gateway和git diff --check通过。新静态候选index-CFsDNtv8.js/index-gpUwQYBm.css；保留既有大chunk提示，未部署。
+
+
+## 21. 用户授权后的整体部署（2026-12-06，已完成）
+
+用户明确要求部署后，通过标准/root/sproj/ops/deploy-one.sh按Deployer→Admin→wigatewayin顺序执行全量测试、构建和发布；均成功启动并通过监听检查。Deployer PID3733841/:8080、Admin PID3734509/127.0.0.1:8050、WI PID3735317/:12001。保留运行配置和密钥，后台运行白名单仍75对；Dataplane与gatewaycs的二进制SHA与部署前一致，未发布/重启入口Mihomo。未签发或重置节点身份，未修改代理配置或客户端生效版本；t_starcore_app_version部署前后全部记录逐字节一致。
+
+TG静态站先复制assets、再原子替换index，nginx -t通过。公网首页/JS/CSS均200，SHA与上传产物一致；当前index-CFsDNtv8.js（SHA-256 14f129ce675a90c3b367f34ca4019cb044fd08062dec6c95f242d7b6b1c9c649）、index-gpUwQYBm.css。线上JS已核查包含“入口节点”“出口节点”“复制安装命令”，无旧页面名称。
+
+部署后经公网HTTPS/startlandapi验证：两台入口的TestConnection都返回connected=true及diagnostic_tools.checked=true；Ubuntu入口工具齐全，Alibaba Cloud Linux入口仍缺mtr，返回sudo dnf install -y mtr（按用户设计仅提示，不代为安装）。使用真实纳管Ubuntu入口及登记目标，Ping、MTR、Traceroute均完成；MTR/Traceroute各17跳、结果方向/目标/来源快照正确；重复相同Ping请求返回同一任务。匿名Start/Get诊断均HTTP401+code401。证据保存在HY:/tmp/entry-outlet-diagnostics-20261205/public-deployment-results.json。使用仅在内存存在的短时运维令牌，不保存或输出JWT/密钥；本次不等同完整密码登录或真实浏览器交互验收，HTTPS探测跳过证书链校验。
+
+控制面回滚备份：/opt/backups/entry-outlet-diagnostics-20261206-105336（权限0700，含三个服务原二进制/配置/生命周期脚本及版本快照）。前端回滚备份：TG:/opt/backups/starland-admin-web-20261206-105408.tgz。实际运行Admin SHA-256：322555765a5d64f8f42883fb10400d8b711c48cb4882984365b7a562b37ac2f2；Deployer：f662d28b2cd511475aa446cc08f1ce2aeb096767ee0539c52115e94d20c6b433；WI：455760dc6ad336a6171ff8ef3082163bcda69c4156d4b6ae1e1e7c4d9b4b6f52。
+
+
+## 22. MTR/Traceroute逐跳ASN与网络名称（2026-12-06）
+
+两种诊断方向统一在逐跳表格增加ASN和网络名称，支持同一公网IP多个ASN及名称一一对应。字段DiagnosticHop.networks=7，子消息DiagnosticNetwork包含asn/name；既有asns字段保留。Admin在原授权和任务归属检查完成后补全结果，原IP、延迟、丢包、RTT、原始输出和状态不改写。非公网/保留地址和无响应跳不查归属；没有名称时显示“—”，不拿探针网络名称填到沿途IP。
+
+归属来自Team Cymru IP-to-ASN及AS描述DNS，经固定https://dns.google/resolve（DNS over HTTPS、TXT、关闭EDNS客户端子网）访问。控制面普通DNS现场TXT查询超时，HTTPS已实测可用，未修改系统DNS。无需账号、Token、新依赖或节点工具；不修改纳管命令、Mihomo、Deployer或数据库。仅依据受控结果中的公网IPv4/IPv6生成固定Cymru查询名，不接收任意域名/URL。优先保留上游ASN补名称，没有ASN才查询IP归属。
+
+补全总预算3秒，并在主请求deadline前预留150ms；每次HTTPS请求最多2秒，共享并发最多6，重复查询合并。缓存最多2048条DNS查询，成功4小时，失败/空答5分钟，取消超时不缓存；查不到不返回业务错误、不影响测量。数据为BGP归属组织，不等于实际线路服务商或地理位置。数据说明：https://www.team-cymru.com/ip-asn-mapping；查询协议：https://developers.google.com/speed/public-dns/docs/doh/json。
+
+前端build/typecheck/check:gateway通过，候选index-DGDef9IY.js/index-gpUwQYBm.css；Admin全量Go测试、归属缓存并发race测试、go vet通过。测试覆盖IPv4/IPv6、已知ASN、多ASN、私网/保留/无响应排除、查询超时降级、缓存合并/过期/容量、HTTPS响应校验及0延迟/100%丢包保持不变。模拟浏览器回归覆盖两方向、MTR/Traceroute列、多ASN名称对应、未知名称破折号、原RTT及探针网络不串用；截图output/playwright/hop-networks-mtr.png和hop-networks-traceroute.png为模拟数据。真实17跳测量样本补出8个IP名称，包括AS4134 CHINANET-BACKBONE及AS174 Cogent，耗时约954ms。
+
+权威契约/root/sproj/proto/starland/admin.proto，双方提案/冻结记录/root/sproj/docs/hop-networks，SHA-256 ac8ad8dcb6790444abd6c1a1db970a7b1bbf8d6587453d47c4ea85587662c618。无新增RPC或白名单（仍75对）。
+
+
+### 22.1 部署及服务环境验收（2026-12-06，已完成）
+
+沿用用户本会话明确部署授权，通过标准deploy-one.sh部署Admin与wigatewayin并同步前端，无需更新Deployer/Dataplane/Mihomo/CS。初次公网检查发现归属为空，定位为终端有本机代理、systemd服务没有继承环境；未把测试进程成功当服务成功。增加可选network_diagnostics.proxy_url_file，只为归属DoH的独立HTTP客户端配置现有本机代理，不改其他业务HTTP客户端或系统DNS。代理地址留在/opt/admin/conf/network-diagnostics-proxy.url（0600），不写源码/文档/日志；未新增代理服务。Admin重新部署后，真实systemd环境的公网调用全部通过。
+
+四种组合经公网HTTPS/startlandapi验收：入口→出口MTR命名5个IP、Traceroute命名6个；全球探针→入口MTR命名10个IP、Traceroute命名8个。例：AS4134 CHINANET-BACKBONE、AS174 Cogent、AS3258 xTom Japan。入口方向重读既有持久化任务，并逐跳比对IP、stats、rtts_ms及raw_output与部署前完全一致；全球方向日本单探针各一次，共消耗2次Globalping测试。证据：HY:/tmp/hop-networks-20261206/public-results.json。归属数据仅表示BGP/注册组织，云内网复用公网地址时尤其不能据此断定真实承载运营商。
+
+前端原子替换后公网首页/JS/CSS均200、SHA与构建产物一致。当前index-DGDef9IY.js（SHA-256 b9561bd8c0808e0f18a7b2177a00c1b1ea643d5e53730a23e1d0718e1a38bcd5）、index-gpUwQYBm.css。Admin PID3741862，WI PID3740704，实际Admin SHA-256 5fb9d6ea724420630d6dcca3f3ae374611ccd63b40f032f18044095faf9bafe2；WI ff42c00fd506dfb39c7f42c97b774f7b83d64b5b853e1d77418cc070915172f9。Deployer/Dataplane/gatewaycs二进制未变，Starcore生效版本记录与部署前逐字节一致。
+
+回滚备份：HY:/opt/backups/hop-networks-20261206-121132（0700，Admin/WI原二进制、配置、脚本及版本快照）；TG:/opt/backups/hop-networks-web-20261206-121143.tgz。公网API使用只在内存中的短时运维JWT，未保存/输出密钥；证书链探测跳过校验。本轮页面浏览器回归为模拟API，真实公网API为独立验收，不冒充密码登录或真实浏览器完整登录流程通过。
+
+
+## 23. 入口地理调度前端正式源码同步与部署（2026-12-07，已完成）
+
+后端已由后端会话独立部署，本轮只调整E:/sfront及TG静态站，不修改、重启或回退后端，不修改真实节点坐标或固定分配。权威契约为HY:/root/sproj/proto/starland/admin.proto，读取时SHA-256 620d8df8b1f7e6792f4c37e3a682e26b39fd2f96e05e75b071dbc0b3651ab237。
+
+### 23.1 实现
+
+旧固定入口RPC替换为GetUserEntryAssignment/SetUserEntryAssignment，前端请求/响应类型与proto一致，API文件改为entry-assignment.ts、组件改为UserEntryAssignmentPage/Panel，深链改/users/entry/:uid，用户详情嵌入及下架/删除阻断用户链接同步。当前活跃源码不再调用旧RPC；后台白名单仍75对（Admin48/Deployer25/Login2），协议方法清单同步。保留自动分配、严格固定、不可用时回退三个语义，自动/回退文案改为地理最近入口，无法定位或同址时稳定分配。内部node_id中的relay不改。
+
+DataPlaneNode/UpdateDataPlaneNodeRequest同步location_name、latitude、longitude、has_coordinates；入口表格展示城市和六位小数坐标，编辑支持城市及成对经纬度输入。WGS-84纬度[-90,90]、经度[-180,180]，active必须填写；isolated/disabled同时留空代表has_coordinates=false清除。0是合法坐标，响应省略零值时按0恢复，不能当成未配置。lib/location.ts统一解析和构造全量更新，改名、启停、上下架均保留四个地理字段；未配置坐标时上架按钮引导先编辑，避免发送无效请求。宽表增加横向滚动避免地理列挤压。相关用户可见术语统一入口节点/出口节点。
+
+核心改动：src/lib/xrpc/admin-contract.ts、src/features/data-plane-nodes/pages/DataPlaneNodesPage.tsx、pages/UserEntryAssignmentPage.tsx、api/entry-assignment.ts、lib/location.ts、src/App.tsx、用户详情及台账/历史页面引用；新增tools/check-entry-location.mjs和npm run check:entry-location。保留本轮开始前所有工作区已有改动，未提交Git。
+
+### 23.2 验证
+
+npm run typecheck、check:entry-location、check:gateway、build及git diff --check通过。坐标定向检查覆盖零值、边界、越界、非数字、成对清除，以及改名/启停/上下架各路径保留坐标。Playwright模拟API验证：城市/坐标列表、编辑回填、只改名称仍回传坐标、active缺坐标和越界拦截、合法零值及Proto省略零值恢复、上下架/启停完整请求、isolated清空、无坐标上架引导、自动/严格固定/允许回退新RPC请求及保存后重新读取。截图output/playwright/entry-geography-nodes.png、entry-geography-assignment.png为模拟数据。
+
+公网HTTPS只读实测ListDataPlaneNodes返回广州23.1291/113.2644、河源23.7437/114.7004，均has_coordinates=true；新GetUserEntryAssignment调用成功（测试管理员本身assigned=false）。使用原有短时运维身份探测，仅在内存签发JWT、不输出密钥；没有调用真实UpdateDataPlaneNode或SetUserEntryAssignment，没有改后端源码/服务/数据。真实写入路径的请求形状与三种分配语义由浏览器模拟验证，不等同真实写入或完整密码登录回归；公网静态及RPC探测跳过证书链校验。
+
+### 23.3 部署
+
+部署前完整备份TG:/opt/starland-admin-web（包含当时index.html、临时活动JS及CSS）到/opt/backups/entry-geography-web-20261207-091718.tgz。原活动资源index-DGDef9IY-entryrpc.js/index-gpUwQYBm.css已由正式构建替换，旧文件保留供回滚但不再被首页引用。先复制assets、再原子替换index，nginx -t通过，未修改OpenResty配置或重启服务。
+
+当前活动资源index-B8HHmglw.js（SHA-256 0765832a6c9d94a17d02bb212d10a31d1152f0099f7514a0adb75b741274dbc4）、index-D2E1nHR9.css（7a871dfa8d3a7c7838f9dce7e63cd67cd4dc02eecc654709504658f663f0c2ae）。公网首页/JS/CSS均HTTP200且SHA与本地产物一致；首页SHA-256 10151fd52815047ab19e662a1f472034164604c2ab9a5b03e11b686654daebe2。线上JS包含新Get/Set入口RPC及has_coordinates，不含旧固定入口RPC或中转节点/落地出口节点文案。部署证据TG:/tmp/entry-geography-web-deployed.json。保留既有JS chunk>500kB构建提示，未扩展分包改造。

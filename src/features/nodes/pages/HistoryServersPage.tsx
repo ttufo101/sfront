@@ -1,6 +1,6 @@
 // 历史服务器 tab（/nodes?tab=history）：只列出台账里已软删除的服务器，只读、不可恢复。
-// 删除是软删：台账行保留 deleted_at 供追溯，中转接入与固定分配行已被硬删、出口声明在发布阶段已删净，
-// 因此这些机器不会再出现在中转接入、落地出口或服务器台账 tab 中；历史任务与审计记录仍保留。
+// 删除是软删：台账行保留 deleted_at 供追溯，入口节点与固定分配行已被硬删、出口声明在发布阶段已删净，
+// 因此这些机器不会再出现在入口节点、出口节点或服务器台账 tab 中；历史任务与审计记录仍保留。
 
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
@@ -81,7 +81,7 @@ export function HistoryServersPage() {
                       <TableCell className="font-mono text-xs font-medium">{n.node_id}</TableCell>
                       <TableCell className="text-xs">{n.display_name || '-'}</TableCell>
                       <TableCell className="text-xs">
-                        {n.node_type === 'relay' ? '中转' : n.node_type === 'landing' ? '落地' : n.node_type}
+                        {n.node_type === 'relay' ? '入口节点' : n.node_type === 'landing' ? '出口节点' : n.node_type}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
                         <CopyableText value={n.public_ip || n.private_ip} label="IP " />

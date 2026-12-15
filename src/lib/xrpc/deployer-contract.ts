@@ -89,6 +89,7 @@ export interface ConfirmBootstrapResponse {
   node: NodeAsset
   connected: boolean
   message: string
+  diagnostic_tools?: NodeDiagnosticTools
 }
 
 export interface TestConnectionRequest {
@@ -97,6 +98,15 @@ export interface TestConnectionRequest {
 export interface TestConnectionResponse {
   connected: boolean
   message: string
+  diagnostic_tools?: NodeDiagnosticTools
+}
+export interface NodeDiagnosticTools {
+  checked?: boolean
+  missing_tools?: string[]
+  available_tools?: string[]
+  os_name?: string
+  install_command?: string
+  message?: string
 }
 
 export interface GetPublicKeyRequest {}

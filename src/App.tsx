@@ -11,7 +11,7 @@ import { ReleaseUploadPage } from '@/features/releases/pages/ReleaseUploadPage'
 import { FeedbackPage } from '@/features/feedback/pages/FeedbackPage'
 import { SharedPlanBenefitsPage } from '@/features/shared-plan-benefits/pages/SharedPlanBenefitsPage'
 import { RecommendedAndroidPackagesPage } from '@/features/recommended-android-packages/pages/RecommendedAndroidPackagesPage'
-import { UserRelayAssignmentPage } from '@/features/data-plane-nodes/pages/UserRelayAssignmentPage'
+import { UserEntryAssignmentPage } from '@/features/data-plane-nodes/pages/UserEntryAssignmentPage'
 import { OrdersPage } from '@/features/orders/pages/OrdersPage'
 import { NodesPage } from '@/features/nodes/pages/NodesPage'
 import { AppsPage } from '@/features/apps/pages/AppsPage'
@@ -43,7 +43,7 @@ export default function App() {
         <Route path="/apps/:appId" element={<AppDetailPage />} />
         <Route path="/deploy-tasks" element={<DeployTasksPage />} />
         <Route path="/node-identities" element={<NodeIdentityPage />} />
-        <Route path="/users/relay/:uid" element={<UserRelayAssignmentPage />} />
+        <Route path="/users/entry/:uid" element={<UserEntryAssignmentPage />} />
         <Route path="/shared-plan-benefits" element={<SharedPlanBenefitsPage />} />
         <Route path="/recommended-android-packages" element={<RecommendedAndroidPackagesPage />} />
         <Route path="/orders" element={<OrdersPage />} />

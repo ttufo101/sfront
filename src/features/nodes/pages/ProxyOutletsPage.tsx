@@ -1,4 +1,4 @@
-// 落地出口（声明式）：端口是唯一主键，一个端口就是一条「客户端 → 中转 → 落地」链路。
+// 出口节点（声明式）：端口是唯一主键，一个端口就是一条「客户端 → 中转 → 落地」链路。
 // 编辑都在本地草稿里；点「预览变更」只做渲染 + dry-run + diff，确认前不写库、不建版本、不发批次。
 // 确认发布后才落库 + 建 config_only 版本 + 发批次，随后轮询终态，最后单独上架新出口。
 // 落地机下拉统一只显示 public_ip（node_id 过长会撑破容器），完整 ID 由 title 提供；选中值仍是 node_id。
@@ -385,7 +385,7 @@ export function ProxyOutletsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="落地出口"
+        title="出口节点"
         description="一个接入端口就是一条「客户端 → 中转 → 落地」链路。接入端口全局唯一，落地端口全局固定；编辑只改本地草稿，预览 dry-run 通过后才可确认发布。"
         actions={
           <>

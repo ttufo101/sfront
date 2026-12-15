@@ -68,7 +68,7 @@ export function ProxyConfigPage() {
     <div>
       <PageHeader
         title="客户端基础模板"
-        description="只维护静态骨架（DNS / 分流规则 / 策略组）；出口由落地出口声明每次渲染注入"
+        description="只维护静态骨架（DNS / 分流规则 / 策略组）；出口由出口节点声明每次渲染注入"
         actions={
           <>
             {dirty && !hasSyntaxError && <Badge variant="warning">未保存</Badge>}
@@ -129,7 +129,7 @@ export function ProxyConfigPage() {
       <div className="mt-4 max-w-xl space-y-2">
         <Label>操作原因 <span className="text-destructive">*</span></Label>
         <Input
-          placeholder="如：新增中转节点"
+          placeholder="如：新增入口节点"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
@@ -147,7 +147,7 @@ export function ProxyConfigPage() {
         <code className="mx-1 rounded bg-muted px-1">failover</code>（fallback），
         <code className="mx-1 rounded bg-muted px-1">proxy</code> 只引用后两者，分流规则目标也必须用稳定 ID。
         这些名字是<strong>订阅协议 ID，不是界面文案</strong>：中文「自动选择 / 故障转移」由客户端按语言映射显示，不能写进 YAML。
-        系统每次响应 GetLinks 时按「落地出口」页已上架的声明注入节点与引用，并替换渲染器生成的凭据/中转地址占位符；
+        系统每次响应 GetLinks 时按「出口节点」页已上架的声明注入节点与引用，并替换渲染器生成的凭据/中转地址占位符；
         不需要在此手写 AnyTLS 节点，也不需要写真实密码。
       </p>
     </div>

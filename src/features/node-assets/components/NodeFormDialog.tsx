@@ -164,8 +164,8 @@ export function NodeFormDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="relay">中转节点（relay）</SelectItem>
-                <SelectItem value="landing">落地节点（landing）</SelectItem>
+                <SelectItem value="relay">入口节点</SelectItem>
+                <SelectItem value="landing">出口节点</SelectItem>
               </SelectContent>
             </Select>
           </Field>

@@ -30,7 +30,7 @@ description: xrpc 网关 HTTP 调用协议。当公司前端调用后端、写�
 
 ### 后台方法白名单（2026-12-04）
 
-来源为当前 `src` 的 TypeScript AST 调用提取，不使用 `prototype`。当前为 72 个 module/method 对：公开登录/刷新 2、受保护 Admin 45、受保护 Deployer 25（2026-12-05 新增待发布保存与详情查询）。以下代码块可由 `npm run check:gateway` 校验与源码一致。
+来源为当前 `src` 的 TypeScript AST 调用提取，不使用 `prototype`。当前为 75 个 module/method 对：公开登录/刷新 2、受保护 Admin 48、受保护 Deployer 25（2026-12-05 新增待发布与入口网络诊断）。以下代码块可由 `npm run check:gateway` 校验与源码一致。
 
 公开仅表示不要求现有 access token，不表示任何角色都能登录后台。最终部署中，wigatewayin 注入可信 `wi audience`；Login 服务在 WI Login 签发令牌及 WI RefreshToken 刷新令牌之前，强制校验账号为启用管理员（`role=admin && status=1`）。普通 C 端账号不能借 WI 的 Login / RefreshToken 绕过入口边界。密码或 refresh token 自身仍须校验。后台无验证码调用，也无注册、找回密码、重置密码入口。
 
@@ -46,6 +46,9 @@ RefreshToken
 
 ```text
 starland.admin.com
+GetNetworkDiagnosticOptions
+StartNodeNetworkDiagnostic
+GetNodeNetworkDiagnostic
 SavePendingAppVersion
 GetAppVersion
 CreateAnnouncement
@@ -59,7 +62,7 @@ GetProxyConfig
 GetProxyRuntimeConfig
 GetRecommendedAndroidPackagesConfig
 GetSharedPlanBenefitsConfig
-GetUserRelayAssignment
+GetUserEntryAssignment
 GetUserSubscriptions
 GrantUserPlan
 ListAnnouncements
@@ -80,7 +83,7 @@ ReviewOrderPayment
 RevokeUserPlan
 RotateDataPlaneNodePassword
 SetOutletListing
-SetUserRelayAssignment
+SetUserEntryAssignment
 UnpublishAnnouncement
 UpdateAnnouncement
 UpdateDataPlaneNode
@@ -241,7 +244,7 @@ HTTPS 探测仅为确认链路，未携带秘密，使用未验证证书的客�
 2. 封装层自动注入 `com`、自动解包 `code/msg/data`。
 3. 接口按 `module` + `method` 注册，不写 HTTP path；请求/响应类型化，禁止 `any`。
 4. **禁止**：页面直接 `fetch`/`axios` 拼 URL 或手写信封；每个接口各自 new client/写拦截器；在页面散落 `module`/`method` 字符串。
-5. `npm run check:gateway` 是入口边界的可执行断言：除比对 70 对白名单与文档一致外，还静态扫描非注释代码里的 `csapi`、`:12002`、`xmd-` 三类禁用串，并校验 `config.adminEndpoint` 固定为 `/startlandapi`、`VITE_API_BASE` 不含路径或 C 端端口。任何一项不满足即失败，防止以后误接 C 端加密入口。
+5. `npm run check:gateway` 是入口边界的可执行断言：除比对当前75对白名单与文档一致外，还静态扫描非注释代码里的 `csapi`、`:12002`、`xmd-` 三类禁用串，并校验 `config.adminEndpoint` 固定为 `/startlandapi`、`VITE_API_BASE` 不含路径或 C 端端口。任何一项不满足即失败，防止以后误接 C 端加密入口。
 
 ## 七、客户端分层与错误边界
 
@@ -250,3 +253,24 @@ HTTPS 探测仅为确认链路，未携带秘密，使用未验证证书的客�
 - transport 只负责路径选择、`com` 注入、信封、单次 JSON 解析、超时/取消和传输错误归一，不负责弹窗、路由跳转或业务恢复。
 - 必须区分网络/超时/取消、`code != 0` 业务错误和响应形态错误；Feature 再把错误映射为用户可见状态。
 - 已有可靠客户端或生成代码必须优先适配；未经批准不得创建平行 transport。
+
+
+## 八、诊断方向与纳管工具检查扩展（2026-12-05，源码完成、未部署）
+
+既有StartNodeNetworkDiagnostic追加direction和outlet_port，空/global_entry继续Globalping，entry_landing复用Deployer的SubmitOperationBatch/GetOperationBatch固定net.diagnostic操作。outlet_port是出口主键，不是测试端口；仅ICMP，不接收任意地址或命令。GetNodeNetworkDiagnostic按nd_转原任务管理器、nb_转持久化纳管批次并核对发起UID。响应追加direction/source_name/target_name/outlet_port/landing_node_id快照。
+
+ConfirmBootstrap/TestConnection响应追加可选diagnostic_tools，缺工具不阻断纳管；安装命令供复制，不自动执行。无新增RPC，后台仍75对。契约SHA-256：21bcec44b5117be2ec0b52e17b525969ee58a0c0758813809663212828b0fabe（admin.proto字节+deployer.proto字节），双方提案及冻结索引位于后端docs/network-diagnostics。需同步部署Admin、Deployer、WI描述和前端，未部署不能按新字段验收。详见release-center.md §19。
+
+
+2026-12-06 命名说明：管理界面统一使用“入口节点”“出口节点”；仅展示名称更新，内部relay/outlets、RPC名称、参数与75对入口白名单保持不变。
+
+
+2026-12-06 部署验收：Admin、Deployer、WI及前端已同步上线，75对运行清单不变；公网direction/outlet_port及diagnostic_tools真实调用通过，三类入口到出口测试完成，匿名诊断拒绝401。回滚路径与完整验证边界见release-center.md §21。
+
+
+2026-12-06 逐跳归属扩展：DiagnosticHop追加networks字段7（DiagnosticNetwork.asn/name），保留asns字段4，无新增RPC/路径/白名单，仍75对。Admin原授权和任务归属校验通过后统一补全两方向的公网逐跳信息；外部查询失败降级，原测量保持。契约与验证见release-center.md §22及后端docs/hop-networks；契约SHA-256 ac8ad8dcb6790444abd6c1a1db970a7b1bbf8d6587453d47c4ea85587662c618。
+
+2026-12-06 逐跳归属部署完成：Admin/WI/前端已同步上线，公网两方向×两类型均返回networks，原测量保持；运行白名单75对不变，验收及独立DoH代理配置见release-center.md §22.1。
+
+
+2026-12-07 入口地理调度契约：GetUserEntryAssignment/SetUserEntryAssignment替代旧固定入口RPC，后台方法总数仍75（Admin48/Deployer25/Login2）。DataPlaneNode追加location_name/latitude/longitude/has_coordinates，UpdateDataPlaneNode全量回传这些字段；active必须具有合法坐标。权威proto SHA-256为620d8df8b1f7e6792f4c37e3a682e26b39fd2f96e05e75b071dbc0b3651ab237（本轮只读核验，不改后端）。
