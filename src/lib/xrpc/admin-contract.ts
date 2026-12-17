@@ -646,12 +646,14 @@ export interface ProxyLandingNode {
   display_name: string
 }
 export interface ProxyOutlet {
-  port: number // 唯一主键，也是中转 listener 的连入端口
+  port: number // 唯一主键 / 出口编号
   node_id: string // 归属落地机
   public_ip: string
   region: string // 客户端 proxies[].name
   sni: string
   listing_status: string // listed / delisted
+  route_mode: string // port / sni / both
+  entry_port: number // 只读：当前订阅下客户端实际拨号端口
 }
 export interface ListProxyOutletsResponse {
   outlets: ProxyOutlet[]
@@ -659,6 +661,9 @@ export interface ListProxyOutletsResponse {
   pool_end: number
   landing_port: number
   landing_nodes: ProxyLandingNode[]
+  client_entry_mode: string // port / sni：双入口出口订阅拨号方式
+  sni_listen_port: number // 只读：443
+  config_pending: boolean // 当前声明与已发布中转配置不一致
 }
 
 export interface SetOutletListingRequest {
@@ -677,6 +682,8 @@ export interface ProxyRuntimeConfig {
   revision: number | string
   last_relay_digest: string
   last_landing_digest: string
+  client_entry_mode: string // port / sni
+  sni_listen_port: number
 }
 export interface GetProxyRuntimeConfigResponse { config: ProxyRuntimeConfig }
 export interface UpdateProxyRuntimeConfigRequest {
@@ -690,6 +697,17 @@ export interface UpdateProxyRuntimeConfigRequest {
   operation_reason: string
 }
 export interface UpdateProxyRuntimeConfigResponse { success: boolean; revision: number | string }
+export interface SetClientEntryModeRequest {
+  client_entry_mode: string // port / sni
+  client_request_id: string
+  operation_reason: string
+  expected_revision: number | string
+}
+export interface SetClientEntryModeResponse {
+  success: boolean
+  revision: number | string
+  affected_outlets: number
+}
 
 /** 期望的完整出口声明：提交 / 预览 / 发布共用，确认前不写库。 */
 export interface ProxyOutletSpec {
@@ -698,6 +716,7 @@ export interface ProxyOutletSpec {
   region: string
   sni: string
   listing_status: string
+  route_mode: string // port / sni / both
 }
 export interface PreviewProxyChangeRequest { outlets: ProxyOutletSpec[] }
 export interface PreviewProxyChangeResponse {
@@ -710,6 +729,13 @@ export interface PreviewProxyChangeResponse {
   relay_digest: string
   landing_digest: string
   errors: string[]
+  sni_listen_enabled: boolean
+  port_count: number
+  sni_count: number
+  both_count: number
+  subscription_changes: string[]
+  warnings: string[]
+  requires_batch: boolean
 }
 export interface PublishProxyChangeRequest {
   outlets: ProxyOutletSpec[]
@@ -852,6 +878,7 @@ export interface AdminContract {
   SetOutletListing: { req: SetOutletListingRequest; res: SetOutletListingResponse }
   GetProxyRuntimeConfig: { req: GetProxyRuntimeConfigRequest; res: GetProxyRuntimeConfigResponse }
   UpdateProxyRuntimeConfig: { req: UpdateProxyRuntimeConfigRequest; res: UpdateProxyRuntimeConfigResponse }
+  SetClientEntryMode: { req: SetClientEntryModeRequest; res: SetClientEntryModeResponse }
   PreviewProxyChange: { req: PreviewProxyChangeRequest; res: PreviewProxyChangeResponse }
   PublishProxyChange: { req: PublishProxyChangeRequest; res: PublishProxyChangeResponse }
   DeleteNodeAsset: { req: DeleteNodeAssetRequest; res: DeleteNodeAssetResponse }

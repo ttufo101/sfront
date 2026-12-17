@@ -1,11 +1,12 @@
-// 出口节点（声明式）：端口是唯一主键，一个端口就是一条「客户端 → 中转 → 落地」链路。
+// 出口节点（声明式）：编号（沿用端口池）是唯一主键，一个出口 = 一条「客户端 → 中转 → 落地」链路。
+// 路由方式：port（旧端口入口）/ sni（443 + SNI）/ both（双入口并存，订阅拨号由全局 client_entry_mode 决定）。
 // 编辑都在本地草稿里；点「预览变更」只做渲染 + dry-run + diff，确认前不写库、不建版本、不发批次。
 // 确认发布后才落库 + 建 config_only 版本 + 发批次，随后轮询终态，最后单独上架新出口。
 // 落地机下拉统一只显示 public_ip（node_id 过长会撑破容器），完整 ID 由 title 提供；选中值仍是 node_id。
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Loader2, RefreshCw, Plus, Trash2, Eye, Rocket, Settings2, Pencil, Check, X, Network } from 'lucide-react'
+import { Loader2, RefreshCw, Plus, Trash2, Eye, Rocket, Settings2, Pencil, Check, X, Network, AlertTriangle } from 'lucide-react'
 import { XrpcError } from '@/lib/xrpc/types'
 import { uuidV4 } from '@/lib/utils'
 import type {
@@ -20,6 +21,7 @@ import {
   listProxyOutlets,
   previewProxyChange,
   publishProxyChange,
+  setClientEntryMode,
   setOutletListing,
   updateProxyRuntimeConfig,
 } from '../api/outlets'
@@ -52,6 +54,13 @@ type BatchState = { status: string; total: number; succeeded: number; failed: nu
 // 草稿行使用稳定的本地 key（端口是主键但作为 React key 会在行排序时重挂载），
 // 发送前由 toSpecs 统一剥离，不进入 RPC 请求。
 type DraftOutlet = ProxyOutletSpec & { _key: string }
+type RouteMode = 'port' | 'sni' | 'both'
+
+const routeModeOf = (mode?: string): RouteMode => (mode === 'sni' || mode === 'both' ? mode : 'port')
+const routeModeLabel: Record<RouteMode, string> = { port: '端口', sni: 'SNI', both: '双入口' }
+const normalizeSni = (sni: string) => sni.trim().toLowerCase()
+const SNI_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/
+const routeModes: RouteMode[] = ['port', 'sni', 'both']
 
 export function ProxyOutletsPage() {
   const [data, setData] = useState<ListProxyOutletsResponse | null>(null)
@@ -74,7 +83,7 @@ export function ProxyOutletsPage() {
   // 不直接改 draft，取消时天然无损、也不会让「有未发布改动」徽标提前变红。
   const [editingKey, setEditingKey] = useState<string | null>(null)
   const [editForm, setEditForm] = useState<{
-    node_id: string; region: string; sni: string; listing_status: string
+    node_id: string; region: string; sni: string; listing_status: string; route_mode: RouteMode
   } | null>(null)
 
   // 新增出口的本地表单
@@ -82,6 +91,11 @@ export function ProxyOutletsPage() {
   const [newNode, setNewNode] = useState('')
   const [newRegion, setNewRegion] = useState('')
   const [newSni, setNewSni] = useState('')
+  const [newRouteMode, setNewRouteMode] = useState<RouteMode>('port')
+  const [dialTarget, setDialTarget] = useState<'port' | 'sni' | null>(null)
+  const [dialReason, setDialReason] = useState('')
+  const [dialSubmitting, setDialSubmitting] = useState(false)
+  const [breakAck, setBreakAck] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -93,6 +107,7 @@ export function ProxyOutletsPage() {
         (list.outlets ?? []).map((o) => ({
           port: o.port, node_id: o.node_id, region: o.region,
           sni: o.sni, listing_status: o.listing_status,
+          route_mode: routeModeOf(o.route_mode),
           _key: uuidV4(),
         })),
       )
@@ -151,7 +166,7 @@ export function ProxyOutletsPage() {
     if (!data) return false
     const norm = (rows: ProxyOutletSpec[]) =>
       [...rows]
-        .map((o) => `${o.port}|${o.node_id}|${o.region}|${o.sni}|${o.listing_status}`)
+        .map((o) => `${o.port}|${o.node_id}|${o.region}|${normalizeSni(o.sni)}|${o.listing_status}|${routeModeOf(o.route_mode)}`)
         .sort()
     return norm(data.outlets ?? []).join('\n') !== norm(draft).join('\n')
   }, [data, draft])
@@ -182,12 +197,33 @@ export function ProxyOutletsPage() {
   // 不用「草稿 vs 声明」比较：上下架是直接写库的，写完两边就相等了，看不出配置是否落后。
   const willCreateBatch = useMemo(() => {
     if (!preview?.ok) return false
+    if (preview.requires_batch !== undefined) return preview.requires_batch
     if (!runtime) return true // 拿不到已发布摘要时按保守口径提示
     return (
       preview.relay_digest !== runtime.last_relay_digest ||
       preview.landing_digest !== runtime.last_landing_digest
     )
   }, [preview, runtime])
+
+  const clientEntryMode: 'port' | 'sni' = data?.client_entry_mode === 'sni' ? 'sni' : 'port'
+  const sniListenPort = data?.sni_listen_port || 443
+  const routeCounts = useMemo(() => {
+    const counts = { port: 0, sni: 0, both: 0 }
+    for (const o of draft) counts[routeModeOf(o.route_mode)]++
+    return counts
+  }, [draft])
+  const sniListenEnabled = routeCounts.sni + routeCounts.both > 0
+  const bothCount = useMemo(() => draft.filter((o) => routeModeOf(o.route_mode) === 'both').length, [draft])
+  const entryPortFor = (mode: RouteMode, port: number) => {
+    if (mode === 'sni') return sniListenPort
+    if (mode === 'both') return clientEntryMode === 'sni' ? sniListenPort : port
+    return port
+  }
+  const entryPortOf = (o: ProxyOutletSpec) => entryPortFor(routeModeOf(o.route_mode), o.port)
+  const hasBreakWarning = useMemo(
+    () => (preview?.warnings ?? []).some((w) => /连不上|断链/.test(w)),
+    [preview],
+  )
 
   const usedPorts = useMemo(() => new Set(draft.map((o) => o.port)), [draft])
 
@@ -226,7 +262,10 @@ export function ProxyOutletsPage() {
 
   const startEdit = (o: DraftOutlet) => {
     setEditingKey(o._key)
-    setEditForm({ node_id: o.node_id, region: o.region, sni: o.sni, listing_status: o.listing_status })
+    setEditForm({
+      node_id: o.node_id, region: o.region, sni: o.sni,
+      listing_status: o.listing_status, route_mode: routeModeOf(o.route_mode),
+    })
   }
 
   const cancelEdit = () => {
@@ -239,13 +278,33 @@ export function ProxyOutletsPage() {
     if (!editForm) return
     if (!editForm.region.trim()) return toast.error('展示名不能为空（客户端节点名）')
     if (!editForm.sni.trim()) return toast.error('SNI 不能为空')
+    const sni = normalizeSni(editForm.sni)
+    if (!SNI_PATTERN.test(sni)) {
+      return toast.error('SNI 必须是合法主机名（如 swdist.apple.com），不能包含协议、端口或路径')
+    }
+    const sniHolder = draft.find((r) => r._key !== o._key && normalizeSni(r.sni) === sni)
+    if (sniHolder) {
+      return toast.error(`SNI ${sni} 已被「${sniHolder.region}」占用`, {
+        description: 'SNI 是 443 路由键，全局唯一（含已下架出口）；端口模式出口也要求唯一，避免规则歧义。',
+        duration: 8000,
+      })
+    }
     if (!editForm.node_id) return toast.error('请选择落地机')
+    const oldMode = routeModeOf(o.route_mode)
+    const newMode = routeModeOf(editForm.route_mode)
     updateRow(o._key, {
       node_id: editForm.node_id,
       region: editForm.region.trim(),
-      sni: editForm.sni.trim(),
+      sni,
       listing_status: editForm.listing_status,
+      route_mode: newMode,
     })
+    if (o.listing_status === 'listed' && (oldMode !== newMode || ((newMode === 'sni' || newMode === 'both') && normalizeSni(o.sni) !== sni))) {
+      toast.warning('已上架出口的路由方式 / SNI 已变更', {
+        description: '保存后请务必点「预览变更」：若旧路由被移除，旧订阅未刷新前会断链；可在预览里确认风险后再发布。',
+        duration: 9000,
+      })
+    }
     cancelEdit()
   }
 
@@ -279,21 +338,47 @@ export function ProxyOutletsPage() {
     }
     if (!newNode) return toast.error('请选择归属落地机')
     if (!newRegion.trim()) return toast.error('请填写展示名（如 SG:Singapore）')
-    if (!newSni.trim()) return toast.error('请填写 SNI')
+    const sni = normalizeSni(newSni)
+    if (!sni) return toast.error('请填写 SNI')
+    if (!SNI_PATTERN.test(sni)) {
+      toast.error('SNI 格式不合法', {
+        description: '请填写完整的小写主机名，例如 download.amd.com；不能带端口、路径或空格。',
+        duration: 8000,
+      })
+      return
+    }
+    const sniHolder = draft.find((o) => normalizeSni(o.sni) === sni)
+    if (sniHolder) {
+      toast.error(`SNI「${sni}」已被接入端口 ${sniHolder.port}（${sniHolder.region}）使用`, {
+        description: 'SNI 在全局唯一（包含未上架出口），同一 SNI 不能同时指向两台落地机。',
+        duration: 8000,
+      })
+      return
+    }
     setDraft((rows) => [
       ...rows,
-      { port, node_id: newNode, region: newRegion.trim(), sni: newSni.trim(), listing_status: 'delisted', _key: uuidV4() },
+      {
+        port,
+        node_id: newNode,
+        region: newRegion.trim(),
+        sni,
+        route_mode: newRouteMode,
+        listing_status: 'delisted',
+        _key: uuidV4(),
+      },
     ])
     setNewPort('')
     setNewRegion('')
     setNewSni('')
+    setNewRouteMode('port')
   }
 
   // 发往后端前剥掉本地 _key：protojson 遇到未知字段会报错。
   const toSpecs = (): ProxyOutletSpec[] =>
     draft.map((r) => ({
       port: r.port, node_id: r.node_id, region: r.region,
-      sni: r.sni, listing_status: r.listing_status,
+      sni: normalizeSni(r.sni), listing_status: r.listing_status,
+      route_mode: routeModeOf(r.route_mode),
     }))
 
   const doPreview = async () => {
@@ -303,6 +388,7 @@ export function ProxyOutletsPage() {
     }
     setPreviewing(true)
     setPreview(null)
+    setBreakAck(false)
     try {
       const res = await previewProxyChange({ outlets: toSpecs() })
       setPreview(res)
@@ -318,6 +404,7 @@ export function ProxyOutletsPage() {
   const doPublish = async () => {
     if (!preview?.ok || !preview.digest) return
     if (!reason.trim()) return toast.error('请填写操作原因')
+    if (hasBreakWarning && !breakAck) return toast.error('请先勾选确认断链/路由变更风险')
     setPublishing(true)
     try {
       const res = await publishProxyChange({
@@ -361,6 +448,31 @@ export function ProxyOutletsPage() {
     }
   }
 
+  const doSetClientEntryMode = async () => {
+    if (!runtime || !dialTarget) return
+    if (!dialReason.trim()) return toast.error('请填写操作原因')
+    setDialSubmitting(true)
+    try {
+      const res = await setClientEntryMode({
+        client_entry_mode: dialTarget,
+        client_request_id: uuidV4(),
+        operation_reason: dialReason.trim(),
+        expected_revision: runtime.revision,
+      })
+      toast.success(`双入口订阅拨号已切换为 ${dialTarget === 'sni' ? '443 SNI' : '旧端口'}`, {
+        description: `影响 ${res.affected_outlets ?? 0} 个双入口出口。只改变新订阅 / 刷新订阅的拨号端口，立即生效，不建配置批次；老客户端本地配置保持不变。`,
+        duration: 9000,
+      })
+      setDialTarget(null)
+      setDialReason('')
+      await load()
+    } catch (e) {
+      toast.error((e as XrpcError).message || '切换失败')
+    } finally {
+      setDialSubmitting(false)
+    }
+  }
+
   const saveRuntime = async (form: FormData) => {
     if (!runtime) return
     try {
@@ -386,7 +498,7 @@ export function ProxyOutletsPage() {
     <div className="space-y-4">
       <PageHeader
         title="出口节点"
-        description="一个接入端口就是一条「客户端 → 中转 → 落地」链路。接入端口全局唯一，落地端口全局固定；编辑只改本地草稿，预览 dry-run 通过后才可确认发布。"
+        description="一个出口就是一条「客户端 → 中转 → 落地」链路。路由方式支持端口、443+SNI 与双入口并存；编辑只改本地草稿，预览 dry-run 通过后才可确认发布。"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => setRuntimeOpen(true)} disabled={!runtime}>
@@ -412,37 +524,119 @@ export function ProxyOutletsPage() {
         poolStart={data?.pool_start ?? 0}
         poolEnd={data?.pool_end ?? 0}
         landingPort={data?.landing_port ?? 0}
+        sniPort={sniListenPort}
       />
 
       <ListingLifecycleGuide landingPort={data?.landing_port ?? 0} />
 
+      <RouteModeGuide sniPort={sniListenPort} clientEntryMode={clientEntryMode} />
+
       <Card>
         <CardContent className="space-y-3 pt-4">
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <Badge variant="outline">端口池 {data?.pool_start}-{data?.pool_end}</Badge>
+            <Badge variant="outline">
+              监听 {sniListenEnabled ? `${sniListenPort} + ` : ''}{data?.pool_start}-{data?.pool_end}
+            </Badge>
+            <Badge variant="outline">端口 {routeCounts.port} · SNI {routeCounts.sni} · 双入口 {routeCounts.both}</Badge>
             <Badge variant="outline">已声明 {draft.length}</Badge>
             <Badge variant="outline">空闲 {freePorts.length}</Badge>
             <Badge variant={dirty ? 'warning' : 'secondary'}>{dirty ? '有未发布改动' : '与线上一致'}</Badge>
+            {data?.config_pending && (
+              <Badge variant="warning" title="当前声明与已发布中转配置不一致，需预览并发布配置批次">配置待发布</Badge>
+            )}
             {removedPorts.length > 0 && (
               <Badge variant="destructive">待删除 {removedPorts.length}</Badge>
             )}
             {addedCount > 0 && <Badge variant="warning">待新增 {addedCount}</Badge>}
-            <span className="text-xs text-muted-foreground">落地固定端口 {data?.landing_port} · 明文口令不回传</span>
+            <div className="ml-auto flex items-center gap-2">
+              <span
+                className="text-xs text-muted-foreground"
+                title="只影响双入口（both）出口在客户端订阅里的拨号端口；切换立即对新订阅生效，不建配置批次。"
+              >
+                双入口订阅拨号
+              </span>
+              <div className="inline-flex rounded-md border bg-muted p-0.5">
+                {(['port', 'sni'] as const).map((m) => {
+                  const active = clientEntryMode === m
+                  const disabled = loading || dirty || editingKey !== null
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        if (!active) {
+                          setDialReason('')
+                          setDialTarget(m)
+                        }
+                      }}
+                      className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                        active ? 'bg-background font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
+                      } disabled:cursor-not-allowed disabled:opacity-60`}
+                      title={
+                        disabled
+                          ? '请先保存/取消编辑、发布或放弃草稿后，再切换订阅拨号方式'
+                          : m === 'sni'
+                            ? '双入口出口在订阅里改为 443+SNI 拨号（即时生效，不建批次）'
+                            : '双入口出口在订阅里继续使用旧端口拨号（即时生效，不建批次）'
+                      }
+                    >
+                      {m === 'port' ? '旧端口' : '443 SNI'}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>落地固定端口 {data?.landing_port}</span>
+            <span>·</span>
+            <span>SNI 模式客户端连 {sniListenPort} 并携带该 SNI；编号仅作主键 / 旧版兼容</span>
+            <span>·</span>
+            <span>明文口令不回传</span>
           </div>
           {removedPorts.length > 0 && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               草稿里已移除端口 {removedPorts.join('、')}，但<strong>尚未发布</strong>——线上声明仍在，刷新或离开页面会还原。
-              需点「预览变更」并「确认发布」才会真正删除；发布后这些端口会从中转规则表里移除，落到末尾兜底规则上被拒绝，并创建一个纯配置批次。
+              需点「预览变更」并「确认发布」才会真正删除；发布后这些出口的入口规则（IN-PORT / IN-SNI）会从中转规则表里移除，
+              落到末尾兜底规则上被拒绝，并创建一个纯配置批次。
             </div>
           )}
           <div className="flex flex-wrap items-end gap-2 border-t pt-3">
-            <div className="w-[110px] space-y-1">
-              <Label className="text-xs" title="客户端实际连接的端口，必须在端口池内且全局唯一">
-                接入端口
+            <div className="space-y-1">
+              <Label className="text-xs">路由方式</Label>
+              <div className="inline-flex h-8 items-center rounded-md border bg-muted p-0.5">
+                {routeModes.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setNewRouteMode(m)}
+                    className={`h-7 rounded px-2.5 text-xs transition-colors ${
+                      newRouteMode === m ? 'bg-background font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                    title={
+                      m === 'port'
+                        ? '客户端直连端口池里的接入端口（旧行为）'
+                        : m === 'sni'
+                          ? '客户端连 443 并携带 SNI，按 SNI 路由到本落地机'
+                          : '同时保留旧端口与 443+SNI 两条入口，适合迁移过渡'
+                    }
+                  >
+                    {routeModeLabel[m]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="w-[136px] space-y-1">
+              <Label
+                className="text-xs"
+                title={newRouteMode === 'port' ? '客户端实际连接的端口，必须在端口池内且全局唯一' : '出口主键 / 旧端口兼容编号，必须在端口池内；SNI 模式下不对外下发'}
+              >
+                {newRouteMode === 'port' ? '接入端口' : newRouteMode === 'sni' ? '出口编号（池内）' : '接入端口 / 编号'}
               </Label>
               <Input className="h-8" placeholder={String(freePorts[0] ?? '')} value={newPort} onChange={(e) => setNewPort(e.target.value)} />
             </div>
-            <div className="w-[210px] space-y-1">
+            <div className="w-[180px] space-y-1">
               <Label className="text-xs">归属落地机（IP）</Label>
               <Select value={newNode} onValueChange={setNewNode}>
                 <SelectTrigger className="h-8 w-full"><SelectValue className="min-w-0 truncate" placeholder="选择落地机" /></SelectTrigger>
@@ -455,18 +649,26 @@ export function ProxyOutletsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="w-[180px] space-y-1">
+            <div className="w-[170px] space-y-1">
               <Label className="text-xs">展示名</Label>
               <Input className="h-8" placeholder="SG:Singapore" value={newRegion} onChange={(e) => setNewRegion(e.target.value)} />
             </div>
-            <div className="w-[220px] space-y-1">
-              <Label className="text-xs">SNI</Label>
-              <Input className="h-8" placeholder="www.example.com" value={newSni} onChange={(e) => setNewSni(e.target.value)} />
+            <div className="w-[210px] space-y-1">
+              <Label className="text-xs">SNI（伪装域名，全局唯一）</Label>
+              <Input className="h-8 font-mono" placeholder="swdist.apple.com" value={newSni} onChange={(e) => setNewSni(e.target.value)} />
             </div>
             <Button size="sm" variant="outline" onClick={addOutlet}><Plus className="h-4 w-4" /> 加入草稿</Button>
-            <span className="text-xs text-muted-foreground">
-              新增默认「已下架」：先发布写入声明（此时中转规则已就位），再上架才对 C 端可见；上架后立刻可用，不需要再发布。
-            </span>
+            <div className="basis-full text-xs text-muted-foreground">
+              生效客户端入口：
+              <span className="font-mono text-foreground">
+                {newRouteMode === 'sni'
+                  ? `443 · SNI=${normalizeSni(newSni) || '…'}`
+                  : newRouteMode === 'both'
+                    ? `443 与 ${newPort || '…'}（订阅按全局拨号：${clientEntryMode === 'sni' ? '443' : '旧端口'}）`
+                    : `${newPort || '…'} · SNI=${normalizeSni(newSni) || '…'}`}
+              </span>
+              。新增默认「已下架」：先发布写入声明（此时中转规则 / 443 监听已就位），再上架才对 C 端可见；上架后立刻可用，不需要再发布。
+            </div>
           </div>
           <div className="flex flex-wrap items-end gap-2 border-t pt-3">
             <Button variant="outline" onClick={() => void doPreview()} disabled={previewing || loading}>
@@ -475,7 +677,8 @@ export function ProxyOutletsPage() {
             </Button>
             <Button variant="outline" onClick={() => {
               setDraft((data?.outlets ?? []).map((o) => ({
-                port: o.port, node_id: o.node_id, region: o.region, sni: o.sni, listing_status: o.listing_status,
+                port: o.port, node_id: o.node_id, region: o.region, sni: o.sni,
+                listing_status: o.listing_status, route_mode: routeModeOf(o.route_mode),
                 _key: uuidV4(),
               })))
               setEditingKey(null)
@@ -493,14 +696,14 @@ export function ProxyOutletsPage() {
       <Card>
         <CardContent className="p-0">
           <div className="border-b px-4 py-2 text-xs text-muted-foreground">
-            默认整行只读，点行内<strong>「编辑」</strong>修改展示名 / 落地机 / SNI / 状态，「保存」后写入<strong>本地草稿</strong>。
-            <strong>接入端口</strong>是客户端连中转时用的链路编号，全局唯一，改它等价于删一条再建一条；
-            <strong>落地端口</strong>是中转连落地机时用的端口，由「运行参数」全局固定（当前 {data?.landing_port ?? '—'}），
-            所有落地机共用同一个值，<strong>不随单条出口变化，也永远不会冲突</strong>。
-            草稿必须点「预览变更」→「确认发布」才写库；<strong>上下架 / 展示名 / SNI 都不创建配置批次</strong>（只影响订阅可见性），
-            只有<strong>端口增删</strong>或<strong>改归属落地机</strong>才重渲染中转并建批次。
+            默认整行只读，点行内<strong>「编辑」</strong>修改路由方式 / 展示名 / 落地机 / SNI / 状态，「保存」后写入<strong>本地草稿</strong>。
+            <strong>编号</strong>沿用端口池，是出口主键：端口模式下同时是客户端接入端口；
+            <strong>SNI</strong> 在 sni/both 模式下是 443 路由键（全局唯一，改它等于改路由规则），端口模式下仅作客户端 TLS SNI（不影响路由）。
+            <strong>落地端口</strong>由「运行参数」全局固定（当前 {data?.landing_port ?? '—'}）。
+            草稿必须点「预览变更」→「确认发布」才写库；<strong>上下架 / 展示名 / 端口模式改 SNI 不创建配置批次</strong>（只影响订阅），
+            <strong>端口增删、改归属落地机、改路由方式、改 sni/both 模式的 SNI</strong> 才重渲染中转并建批次。
             配置批次走<strong>热重载</strong>——只让进程重新读配置，不重启进程、已连接的客户端不会掉线。
-            <strong>下架只隐藏、不断链</strong>，真正停用请删除该端口。
+            <strong>下架只隐藏、不断链</strong>，真正停用请删除该出口。
           </div>
           {loading ? (
             <StateBlock title="正在加载出口声明" />
@@ -508,32 +711,53 @@ export function ProxyOutletsPage() {
             <StateBlock title="暂无出口声明" description="从端口池里新增一个出口开始。" />
           ) : (
             <div className="overflow-x-auto">
-              <Table className="table-fixed min-w-[900px]">
+              <Table className="table-fixed min-w-[1020px]">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[80px]">接入端口</TableHead>
-                    <TableHead className="w-[80px]">落地端口</TableHead>
-                    <TableHead className="w-[200px]">展示名（客户端节点名）</TableHead>
-                    <TableHead className="w-[150px]">落地机 IP</TableHead>
-                    <TableHead className="w-[180px]">SNI</TableHead>
-                    <TableHead className="w-[80px]">状态</TableHead>
+                    <TableHead className="w-[92px]">路由方式</TableHead>
+                    <TableHead className="w-[124px]">客户端入口</TableHead>
+                    <TableHead className="w-[160px]">展示名（客户端节点名）</TableHead>
+                    <TableHead className="w-[140px]">落地机 IP</TableHead>
+                    <TableHead className="w-[190px]">SNI</TableHead>
+                    <TableHead className="w-[100px]">状态</TableHead>
                     <TableHead className="w-[150px]">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {[...draft].sort((a, b) => a.port - b.port).map((o) => {
                     const editing = editingKey === o._key
+                    const mode = routeModeOf(o.route_mode)
+                    const entryPort = entryPortOf(o)
+                    const editMode = editForm ? routeModeOf(editForm.route_mode) : mode
+                    const editEntry = entryPortFor(editMode, o.port)
                     return (
                       <TableRow key={o._key} className={editing ? 'bg-muted/40' : undefined}>
-                        <TableCell className="font-mono text-xs font-medium">{o.port}</TableCell>
-                        <TableCell
-                          className="font-mono text-xs text-muted-foreground"
-                          title="落地机 hysteria2 实际监听的端口，由「运行参数 → 落地端口」全局固定，所有落地机共用同一个值"
-                        >
-                          {data?.landing_port ?? '—'}
-                        </TableCell>
                         {editing && editForm ? (
                           <>
+                            <TableCell>
+                              <Select
+                                value={editMode}
+                                onValueChange={(v) => setEditForm({ ...editForm, route_mode: routeModeOf(v) })}
+                              >
+                                <SelectTrigger className="h-8 w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="port">端口</SelectItem>
+                                  <SelectItem value="sni">SNI</SelectItem>
+                                  <SelectItem value="both">双入口</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell>
+                              <div className="font-mono text-xs font-medium">{editEntry}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                编号 {o.port}
+                              </div>
+                              {editMode === 'both' && (
+                                <div className="text-[11px] text-muted-foreground">
+                                  {clientEntryMode === 'sni' ? '订阅走 443' : '订阅走旧端口'}
+                                </div>
+                              )}
+                            </TableCell>
                             <TableCell>
                               <Input
                                 className="h-8"
@@ -556,9 +780,9 @@ export function ProxyOutletsPage() {
                             </TableCell>
                             <TableCell>
                               <Input
-                                className="h-8"
+                                className="h-8 font-mono"
                                 value={editForm.sni}
-                                placeholder="www.example.com"
+                                placeholder="swdist.apple.com"
                                 onChange={(e) => setEditForm({ ...editForm, sni: e.target.value })}
                               />
                             </TableCell>
@@ -587,15 +811,49 @@ export function ProxyOutletsPage() {
                           </>
                         ) : (
                           <>
+                            <TableCell>
+                              <Badge
+                                variant={mode === 'sni' ? 'default' : mode === 'both' ? 'warning' : 'secondary'}
+                                className="whitespace-nowrap"
+                                title={
+                                  mode === 'port'
+                                    ? '端口路由：规则 IN-PORT,<编号>,hy2-<落地机>'
+                                    : mode === 'sni'
+                                      ? 'SNI 路由：AND,((IN-PORT,443),(IN-SNI,<SNI>)),hy2-<落地机>'
+                                      : '双入口：同时生成 IN-PORT 与 443+IN-SNI 两条规则'
+                                }
+                              >
+                                {routeModeLabel[mode]}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <div className="font-mono text-xs font-medium">
+                                {entryPort}
+                                {mode === 'port' && (
+                                  <span className="ml-1 font-normal text-muted-foreground">→ {data?.landing_port ?? '—'}</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                编号 {o.port}
+                                {mode === 'both' && (clientEntryMode === 'sni' ? ' · 订阅 443' : ' · 订阅旧端口')}
+                              </div>
+                            </TableCell>
                             <TableCell className="truncate" title={o.region}>{o.region}</TableCell>
-                            <TableCell className="max-w-[180px] text-xs" title={o.node_id}>
+                            <TableCell className="max-w-[140px] text-xs" title={o.node_id}>
                               <CopyableText value={nodeIpOf(o.node_id)} label="落地 IP " />
                             </TableCell>
-                            <TableCell className="truncate font-mono text-xs" title={o.sni}>{o.sni}</TableCell>
+                            <TableCell className="truncate font-mono text-xs" title={normalizeSni(o.sni)}>{normalizeSni(o.sni)}</TableCell>
                             <TableCell>
-                              <Badge variant={o.listing_status === 'listed' ? 'success' : 'secondary'} className="whitespace-nowrap">
-                                {o.listing_status === 'listed' ? '已上架' : '已下架'}
-                              </Badge>
+                              <div className="flex flex-col items-start gap-1">
+                                <Badge variant={o.listing_status === 'listed' ? 'success' : 'secondary'} className="whitespace-nowrap">
+                                  {o.listing_status === 'listed' ? '已上架' : '已下架'}
+                                </Badge>
+                                {mode !== 'port' && data?.config_pending && (
+                                  <Badge variant="warning" className="whitespace-nowrap" title="443 / SNI 规则尚未随配置批次发布，上架会被后端拒绝">
+                                    配置待发布
+                                  </Badge>
+                                )}
+                              </div>
                             </TableCell>
                             <TableCell>
                               <div className="flex gap-1">
@@ -604,7 +862,7 @@ export function ProxyOutletsPage() {
                                   variant="ghost"
                                   disabled={editingKey !== null}
                                   onClick={() => startEdit(o)}
-                                  title="编辑展示名 / 落地机 / SNI / 状态（保存后仍是草稿，需发布才写库）"
+                                  title="编辑路由方式 / 展示名 / 落地机 / SNI / 状态（保存后仍是草稿，需发布才写库）"
                                 >
                                   <Pencil className="h-3.5 w-3.5" /> 编辑
                                 </Button>
@@ -613,11 +871,13 @@ export function ProxyOutletsPage() {
                                   variant="ghost"
                                   title={dirty
                                     ? '草稿有未发布改动：先发布或放弃草稿，再用这个开关'
-                                    : o.listing_status === 'listed'
-                                      ? '下架 = 只停止对外展示：新订阅看不到，老用户仍可继续用（链路保留），不会建批次'
-                                      : '上架 = 恢复对外展示：新订阅立刻可见，链路本来就通，不会建批次'}
+                                    : mode !== 'port' && data?.config_pending
+                                      ? '443 / SNI 规则尚未发布，先预览并发布配置后再上架'
+                                      : o.listing_status === 'listed'
+                                        ? '下架 = 只停止对外展示：新订阅看不到，老用户仍可继续用（链路保留），不会建批次'
+                                        : '上架 = 恢复对外展示：新订阅立刻可见，链路本来就通，不会建批次'}
                                   onClick={() => void toggleListing(o)}
-                                  disabled={dirty || editingKey !== null}
+                                  disabled={dirty || editingKey !== null || (mode !== 'port' && !!data?.config_pending && o.listing_status !== 'listed')}
                                 >
                                   {o.listing_status === 'listed' ? '下架' : '上架'}
                                 </Button>
@@ -685,23 +945,64 @@ export function ProxyOutletsPage() {
                 : 'dry-run 未通过，发布已禁用'}
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[55vh] space-y-3 overflow-y-auto">
+          <div className="max-h-[58vh] space-y-3 overflow-y-auto">
             {preview?.errors?.length ? (
               <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
                 {preview.errors.map((e, i) => <div key={i}>{e}</div>)}
               </div>
             ) : null}
+            {preview?.ok && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <PreviewMetric
+                  label="中转监听端口"
+                  value={preview.sni_listen_enabled ? `${sniListenPort} + ${data?.pool_start}-${data?.pool_end}` : `${data?.pool_start}-${data?.pool_end}`}
+                />
+                <PreviewMetric
+                  label="路由构成"
+                  value={`端口 ${preview.port_count} · SNI ${preview.sni_count} · 双入口 ${preview.both_count}`}
+                  hint={`规则 ${preview.port_count + preview.sni_count + preview.both_count * 2} 条 + REJECT 兜底`}
+                />
+                <PreviewMetric
+                  label="订阅拨号变化"
+                  value={`${preview.subscription_changes?.length ?? 0} 项`}
+                />
+                <PreviewMetric
+                  label="配置批次"
+                  value={preview.requires_batch ? '需要批次' : '不建批次'}
+                />
+              </div>
+            )}
+            {preview?.ok && preview.warnings?.length > 0 && (
+              <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
+                <div className="mb-1 flex items-center gap-1.5 font-medium text-warning">
+                  <AlertTriangle className="h-3.5 w-3.5" /> 风险提示（发布前请确认）
+                </div>
+                <ul className="list-disc space-y-1 pl-4">
+                  {preview.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                </ul>
+              </div>
+            )}
+            {preview?.ok && (preview.subscription_changes?.length ?? 0) > 0 && (
+              <div className="rounded-md border bg-muted/40 p-3 text-xs">
+                <div className="mb-1 font-medium">客户端订阅变化（GetLinks 每次现渲染）</div>
+                <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                  {preview.subscription_changes.map((c, i) => <li key={i}>{c}</li>)}
+                </ul>
+              </div>
+            )}
             {preview?.ok && !willCreateBatch && (
               <div className="rounded-md border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs">
-                本次只涉及展示名 / SNI / 上下架状态（或声明无变化），中转与落地配置摘要不变：<strong>不会创建配置批次</strong>。
-                下架只是让新订阅看不到，<strong>老用户的链路仍然保留</strong>；要断链请删除该端口。
+                本次不改变中转监听端口与转发规则（仅展示名 / 端口模式的 SNI / 上下架状态，或声明无变化），
+                中转与落地配置摘要不变：<strong>不会创建配置批次</strong>。
+                下架只是让新订阅看不到，<strong>老用户的链路仍然保留</strong>；要断链请删除该出口。
               </div>
             )}
             {preview?.ok && willCreateBatch && (
               <div className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-                本次涉及端口增删或归属落地机变更，中转配置会重新渲染；确认发布后将创建纯配置批次并下发到全部中继。
-                <strong>被删除的端口会从规则表里移除</strong>（不再写任何一行，命中末尾 <span className="font-mono">MATCH,REJECT</span>），
-                发布后持旧订阅的客户端立即连不上——这是唯一会断链的动作。
+                本次涉及监听端口、路由规则（端口增删 / 路由方式 / sni·both 模式的 SNI）或归属落地机变更，
+                中转配置会重新渲染；确认发布后将创建纯配置批次并下发到全部中继。
+                <strong>被移除的入口规则会整行消失</strong>（命中末尾 <span className="font-mono">MATCH,REJECT</span>），
+                发布后仍缓存旧订阅且依赖该规则的客户端立即连不上。
               </div>
             )}
             <div>
@@ -719,19 +1020,72 @@ export function ProxyOutletsPage() {
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">变更说明</Label>
-                <Input value={changeNote} onChange={(e) => setChangeNote(e.target.value)} placeholder="如：新增 26025 出口" />
+                <Input value={changeNote} onChange={(e) => setChangeNote(e.target.value)} placeholder="如：新增 26025 出口 / 启用 443 SNI" />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">操作原因 <span className="text-destructive">*</span></Label>
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="必填，写入审计" />
               </div>
             </div>
+            {hasBreakWarning && (
+              <label className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={breakAck}
+                  onChange={(e) => setBreakAck(e.target.checked)}
+                />
+                <span>我已确认上述断链 / 路由变更风险：相关已上架出口的旧订阅客户端在刷新前会连不上或切到其他落地机。</span>
+              </label>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPreviewOpen(false)}>返回修改</Button>
-            <Button onClick={() => void doPublish()} disabled={!preview?.ok || publishing || !reason.trim()}>
+            <Button
+              onClick={() => void doPublish()}
+              disabled={!preview?.ok || publishing || !reason.trim() || (hasBreakWarning && !breakAck)}
+            >
               {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
               确认发布
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 双入口订阅拨号切换：只影响订阅渲染，不建配置批次 */}
+      <Dialog open={dialTarget !== null} onOpenChange={(v) => !v && setDialTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>切换双入口出口的订阅拨号方式</DialogTitle>
+            <DialogDescription>
+              仅影响路由方式为「双入口」的出口。新订阅 / 刷新订阅将从
+              <strong> {clientEntryMode === 'sni' ? '443 SNI' : '旧端口'} </strong>
+              切换为
+              <strong> {dialTarget === 'sni' ? '443 SNI' : '旧端口'} </strong>
+              ；只改客户端订阅渲染，<strong>不修改中转配置、不建批次</strong>，立即生效。
+              老客户端本地保存的配置保持不变。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="rounded-md border bg-muted/40 p-3 text-xs">
+              受影响双入口出口 <strong>{bothCount}</strong> 个。
+              {dialTarget === 'sni'
+                ? ' 切换后请确认入口节点 443 已放行且新配置已发布，否则新订阅的 443 节点会连不上。'
+                : ' 切换后双入口出口的新订阅继续使用旧端口；443 规则仍保留给已切到 443 的客户端。'}
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">操作原因 <span className="text-destructive">*</span></Label>
+              <Input value={dialReason} onChange={(e) => setDialReason(e.target.value)} placeholder="必填，写入审计" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialTarget(null)}>取消</Button>
+            <Button
+              onClick={() => void doSetClientEntryMode()}
+              disabled={dialSubmitting || !dialReason.trim() || dirty || editingKey !== null}
+            >
+              {dialSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              确认切换
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -858,7 +1212,7 @@ function ListingLifecycleGuide({ landingPort }: { landingPort: number }) {
               <TableCell className="text-xs text-destructive">看不到</TableCell>
               <TableCell className="text-xs text-destructive">发布后立刻连不上（命中兜底 REJECT）</TableCell>
               <TableCell className="text-xs">
-                该端口<strong>从规则表里移除</strong>（不再写行）<br />
+                该出口的入口规则<strong>从规则表里移除</strong>（按路由方式：IN-PORT / IN-SNI）<br />
                 <span className="text-muted-foreground">由末尾 MATCH,REJECT 兜底拒绝</span><br />
                 <span className="text-muted-foreground">建纯配置批次，下发全部中继</span>
               </TableCell>
@@ -894,7 +1248,7 @@ function ListingLifecycleGuide({ landingPort }: { landingPort: number }) {
           </p>
           <p>
             <strong className="text-foreground">落地端口 {landingPort || '—'} 与这件事无关：</strong>
-            上下架与删除只影响接入端口所在的那条 <span className="font-mono">IN-PORT</span> 路由，
+            上下架与删除只影响该出口的入口规则（端口模式的 <span className="font-mono">IN-PORT</span> 或 443 SNI 路由），
             所有落地机始终监听同一个 {landingPort || '—'} 端口，不会被单个出口的增删改动。
           </p>
           <p>
@@ -912,10 +1266,12 @@ function PortPlaneGuide({
   poolStart,
   poolEnd,
   landingPort,
+  sniPort,
 }: {
   poolStart: number
   poolEnd: number
   landingPort: number
+  sniPort: number
 }) {
   return (
     <details className="rounded-lg border bg-muted/30 [&_summary::-webkit-details-marker]:hidden">
@@ -941,6 +1297,12 @@ function PortPlaneGuide({
               <TableCell className="text-xs text-destructive">否，一个端口只能对应一条链路</TableCell>
             </TableRow>
             <TableRow>
+              <TableCell className="text-xs font-medium">SNI 入口<br /><span className="text-muted-foreground">客户端 → 中转 anytls（sni/both）</span></TableCell>
+              <TableCell className="font-mono text-xs">{sniPort}</TableCell>
+              <TableCell className="text-xs">全局共享一个端口，按 TLS SNI 分流到出口</TableCell>
+              <TableCell className="text-xs text-destructive">否，SNI 全局唯一</TableCell>
+            </TableRow>
+            <TableRow>
               <TableCell className="text-xs font-medium">落地端口<br /><span className="text-muted-foreground">中转 → 落地 hysteria2</span></TableCell>
               <TableCell className="font-mono text-xs">{landingPort || '—'}</TableCell>
               <TableCell className="text-xs">每台落地机本地监听，全局固定同一值</TableCell>
@@ -963,6 +1325,13 @@ function PortPlaneGuide({
             后写的那条会直接覆盖前一条——所以这里按全局校验，不是按落地机校验。
           </p>
           <p>
+            <strong className="text-foreground">443 SNI 入口怎么分流：</strong>
+            sni/both 出口共用入口节点的 <span className="font-mono">{sniPort}</span> 端口，中转按
+            <span className="font-mono">AND,((IN-PORT,{sniPort}),(IN-SNI,&lt;SNI&gt;)),hy2-&lt;落地机&gt;</span> 规则匹配；
+            端口模式下旧 <span className="font-mono">IN-PORT</span> 规则仍独立生效，两条路径互不串扰。
+            没有 sni/both 出口时 listener 不会监听 {sniPort}。
+          </p>
+          <p>
             <strong className="text-foreground">为什么落地端口不在这里填：</strong>
             中转对每台落地机都用同一个 <span className="font-mono">landing_port</span> 建 hysteria2 出站，
             落地侧的 <span className="font-mono">listen</span> 也统一是该值。它属于「运行参数」这一层，
@@ -973,6 +1342,84 @@ function PortPlaneGuide({
             把 {poolEnd - poolStart + 1} 个接入端口按落地机分段（例如每台 20 个），段位写进节点台账备注，
             之后只在本机段内取号；{landingPort ? `${landingPort} 本身是落地端口，建议不要拿来当接入端口` : '落地端口建议不要拿来当接入端口'}，
             否则日志与抓包里两种 26019 会互相干扰。
+          </p>
+        </div>
+      </div>
+    </details>
+  )
+}
+
+
+function PreviewMetric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="rounded-md bg-muted px-3 py-2">
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div className="text-sm font-medium">{value}</div>
+      {hint && <div className="mt-0.5 text-[11px] text-muted-foreground">{hint}</div>}
+    </div>
+  )
+}
+
+function RouteModeGuide({ sniPort, clientEntryMode }: { sniPort: number; clientEntryMode: 'port' | 'sni' }) {
+  return (
+    <details className="rounded-lg border bg-muted/30 [&_summary::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium">
+        <AlertTriangle className="h-4 w-4 text-primary" />
+        路由方式与 443 SNI：端口 / SNI / 双入口
+      </summary>
+      <div className="space-y-3 border-t px-3 py-3">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-[110px]">路由方式</TableHead>
+              <TableHead className="w-[200px]">客户端拨号</TableHead>
+              <TableHead className="w-[190px]">中转规则</TableHead>
+              <TableHead>说明 / 批次</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell className="text-xs font-medium">端口（port）</TableCell>
+              <TableCell className="font-mono text-xs">接入口 / 出口编号</TableCell>
+              <TableCell className="font-mono text-xs">IN-PORT,&lt;port&gt;,hy2-&lt;node&gt;</TableCell>
+              <TableCell className="text-xs">旧行为；改编号/落地机才重渲染中转并建批次</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell className="text-xs font-medium">SNI（sni）</TableCell>
+              <TableCell className="font-mono text-xs">{sniPort} · TLS SNI</TableCell>
+              <TableCell className="font-mono text-xs">AND,((IN-PORT,{sniPort}),(IN-SNI,&lt;sni&gt;)),hy2-&lt;node&gt;</TableCell>
+              <TableCell className="text-xs">端口规则移除；改 SNI = 改路由键，建批次且旧订阅刷新前可能断链</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell className="text-xs font-medium">双入口（both）</TableCell>
+              <TableCell className="font-mono text-xs">
+                {clientEntryMode === 'sni' ? `${sniPort}（当前下发）` : '旧端口（当前下发）'} 与另一入口
+              </TableCell>
+              <TableCell className="font-mono text-xs">两条规则同时存在</TableCell>
+              <TableCell className="text-xs">迁移过渡态：老订阅走旧端口、新订阅可走 {sniPort}；改订阅拨号不建批次</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>
+            <strong className="text-foreground">443 前置条件：</strong>
+            首次发布含 sni/both 出口的批次前，需确认两台入口节点防火墙已放行 {sniPort}，且 mihomo 已升级到支持
+            <span className="font-mono"> IN-SNI </span>规则的版本（否则热重载解析失败）。
+          </p>
+          <p>
+            <strong className="text-foreground">SNI 全局唯一：</strong>
+            SNI 是 {sniPort} 的路由键，所有出口（含已下架）都必须唯一；客户端配置继续使用
+            <span className="font-mono"> skip-cert-verify: true + chrome 指纹 + alpn h2/http1.1</span>，与竞品一致。
+          </p>
+          <p>
+            <strong className="text-foreground">伪装边界：</strong>
+            入口对任意 SNI 出示同一张自签证书，只能骗过「端口 + SNI」特征，无法抵抗主动探测（证书与域名不匹配）；
+            需要更强伪装时再考虑真证书、shadow-tls / jls / ech。
+          </p>
+          <p>
+            <strong className="text-foreground">推荐迁移顺序：</strong>
+            全量出口改 both（订阅拨号先保持旧端口）→ 发布并验证 {sniPort} → 切换订阅拨号为 {sniPort} →
+            观察无旧端口流量后把出口改为 sni。
           </p>
         </div>
       </div>

@@ -11,6 +11,8 @@ import type {
   GetProxyRuntimeConfigResponse,
   UpdateProxyRuntimeConfigRequest,
   UpdateProxyRuntimeConfigResponse,
+  SetClientEntryModeRequest,
+  SetClientEntryModeResponse,
   PreviewProxyChangeRequest,
   PreviewProxyChangeResponse,
   PublishProxyChangeRequest,
@@ -38,6 +40,13 @@ export function updateProxyRuntimeConfig(
   params: UpdateProxyRuntimeConfigRequest,
 ): Promise<UpdateProxyRuntimeConfigResponse> {
   return adminCall('UpdateProxyRuntimeConfig', params)
+}
+
+/** 切换双入口出口的订阅拨号方式：只影响订阅渲染，不发配置批次。 */
+export function setClientEntryMode(
+  params: SetClientEntryModeRequest,
+): Promise<SetClientEntryModeResponse> {
+  return adminCall('SetClientEntryMode', params)
 }
 
 /** 渲染 + dry-run + diff，服务端不写库、不建版本、不发批次。 */
